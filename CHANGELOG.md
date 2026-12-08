@@ -2,17 +2,9 @@
 
 All notable changes to Anchor are documented here.
 
-## [Unreleased]
+## [6.1.2] - 2026-12-08
 
-### Added (static detectors)
-
-- Static ETH-001 detection for prohibited proxies used as model features (`features = ["zip_code"]`,
-  `df[["zip_code"]]`). Address fields that are not model inputs are deliberately not flagged.
-- Static OPS-001 detection for re-enabled deprecated execution paths (`power_peg`, `legacy_mode = True`,
-  `enable_deprecated_path`), covering the Knight Capital failure mode. Both detectors run on the Rust
-  scanner; ETH-001 remains additionally enforced at runtime by Structured Mode.
-
-### Added (audit chain and Structured Mode)
+### Added
 
 - Decision Audit Chain (`anchor.ledger.dac`): hash-chained, HMAC-SHA256-signed, append-only JSONL log written by `@guard`
   and `@enforce` in `anchor init` projects (off elsewhere; `ANCHOR_DAC=off` disables, `ANCHOR_DAC_PATH` and `ANCHOR_DAC_KEY`
@@ -25,32 +17,31 @@ All notable changes to Anchor are documented here.
   an amount over its limit (AUT-002) before the function runs.
 - `benchmarks/bench_anchor.py` (the harness the paper cites) and `scripts/rule_coverage.py` with `docs/IMPLEMENTATION_STATUS.md`,
   which lists declared rules that have no detector yet.
-
-### Changed (audit chain and Structured Mode)
-
-- `enforce(human_in_the_loop=..., max_risk_threshold=...)` now warns: these options were accepted but never enforced.
-
-### Added
-
-- `@guard`: payloads are also scanned after normalization (look-alike letters, zero-width
-  characters, spaced-out letters, base64), so trivial obfuscation no longer hides a match.
-- `@guard`: Social Security numbers (AGT-014); card numbers now accept spaces and dashes and
-  require a valid Luhn check, which removes false positives on look-alike numbers (AGT-013).
-- More prompt-injection phrasings (SEC-001) and shell-level patterns at runtime: `wget`/`curl`
-  piped into a shell with flags, `nc -e`, `/dev/tcp`, `mkfs`, `dd` to a device, fork bombs (SEC-007).
-- Static scan: Java and Kotlin files are scanned; explicit shell invocation in Java, Go, Rust and Node
-  (SEC-007); `apiKey: "..."` and JSON/JS-object key forms (SEC-002); reads of `/etc/passwd`,
-  `~/.ssh/id_*` and `.aws/credentials` (SEC-004).
+- Static ETH-001 detection for prohibited proxies used as model features (`features = ["zip_code"]`,
+  `df[["zip_code"]]`). Address fields that are not model inputs are deliberately not flagged.
+- Static OPS-001 detection for re-enabled deprecated execution paths (`power_peg`, `legacy_mode = True`,
+  `enable_deprecated_path`), covering the Knight Capital failure mode. ETH-001 remains additionally
+  enforced at runtime by Structured Mode.
 
 ### Changed
 
-- Telemetry sent from `@guard` is delivered by a background thread with a bounded queue, so a slow
-  or unreachable hub no longer delays a blocked call (about 79 ms before).
-- The gateway's `/docs`, `/redoc` and `/openapi.json` are off unless `ANCHOR_GATEWAY_ENABLE_DOCS=1`.
-- `guard(domain=...)` must be a non-empty string; the value labels events and does not select rules.
-- Normalization limits now fail closed instead of silently truncating payloads or skipping later base64 candidates.
-- Static SEC-007 detection now requires explicit shell use; ordinary process APIs are not treated as shell injection.
+- `enforce(human_in_the_loop=..., max_risk_threshold=...)` now warns: these options were accepted but never enforced.
+- `docs/IMPLEMENTATION_STATUS.md` regenerated: 8 of 132 declared rules have a working detector.
+- Kotlin files are scanned by the static layer, and shell patterns cover Go, Rust and Node (SEC-007);
+  `apiKey: "..."` and JSON/JS-object key forms (SEC-002); reads of `/etc/passwd`, `~/.ssh/id_*`
+  and `.aws/credentials` (SEC-004).
+- Static SEC-007 detection requires explicit shell use; ordinary process APIs are not treated as shell injection.
 - Static ALN-001 detection based solely on an LLM completion call is disabled pending data-flow-aware validation analysis.
+
+### Fixed
+
+- Windows: the DAC key-permission test no longer asserts POSIX mode bits, which Windows does not expose.
+
+### Known gaps (not shipped in 6.1.2)
+
+- `@guard` payload normalization (look-alike letters, zero-width characters, spaced-out letters, base64) is not implemented.
+- Runtime SSN detection (AGT-014) and Luhn validation for card numbers are not implemented.
+- `.java` files are not collected by the static walker, so the Java SEC-007 patterns are currently unreachable.
 
 ## [6.1.1] - 2026-11-02
 

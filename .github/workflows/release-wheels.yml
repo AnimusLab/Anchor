@@ -7,6 +7,18 @@ name: Build & Publish Wheels
 # Uses maturin-action: https://github.com/PyO3/maturin-action
 # Covers: Linux (manylinux x86_64 + aarch64), macOS (Intel + Apple Silicon), Windows x86_64
 # Python: 3.10, 3.11, 3.12, 3.13
+#
+# Supply chain:
+#   - PyPI publication uses OIDC Trusted Publishing, not a long-lived API token.
+#     Configure the publisher on PyPI before the first run:
+#       owner: AnimusLab  repository: Anchor
+#       workflow: release-wheels.yml  environment: pypi
+#   - `attestations: true` makes the publish action upload PEP 740 provenance,
+#     which PyPI serves on the project's files page.
+#   - Third-party actions are pinned to immutable commit SHAs, and the Rust
+#     toolchain is pinned through `maturin-version`.
+#   - `--locked` makes Cargo resolve exactly the versions in Cargo.lock.
+#   - SOURCE_DATE_EPOCH is pinned to the tagged commit for reproducible archives.
 
 on:
   # A published GitHub Release is the sole automatic PyPI publication trigger.
@@ -29,12 +41,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Pin build timestamp
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
       - name: Build wheels (manylinux)
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
           manylinux: auto
-          args: --release --out dist --find-interpreter
+          maturin-version: v1.14.1
+          args: --release --locked --out dist --find-interpreter
           sccache: true
 
       - name: Upload wheels
@@ -52,11 +69,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Pin build timestamp
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
       - name: Build wheels
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --find-interpreter
+          maturin-version: v1.14.1
+          args: --release --locked --out dist --find-interpreter
           sccache: true
 
       - name: Upload wheels
@@ -71,11 +93,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Pin build timestamp
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
       - name: Build wheels
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: x86_64
-          args: --release --out dist --find-interpreter
+          maturin-version: v1.14.1
+          args: --release --locked --out dist --find-interpreter
           sccache: true
 
       - name: Upload wheels
@@ -90,10 +117,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Pin build timestamp
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
       - name: Build sdist
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           command: sdist
+          maturin-version: v1.14.1
+          # `maturin sdist` does not accept --locked; it only archives the
+          # working tree and never resolves dependencies.
           args: --out dist
 
       - name: Upload sdist
@@ -131,6 +165,8 @@ jobs:
     environment: pypi
     permissions:
       contents: read
+      # Required for OIDC Trusted Publishing and PEP 740 attestations.
+      id-token: write
     steps:
       - uses: actions/checkout@v7
 
@@ -141,38 +177,7 @@ jobs:
       - name: Verify release tag matches all package versions
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          python - <<'PY'
-          import os
-          import re
-          import tomllib
-          from pathlib import Path
-
-          pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
-          cargo = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
-          lock = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))
-          py_version = pyproject["project"]["version"]
-          cargo_version = cargo["package"]["version"]
-          core_lock = [p["version"] for p in lock["package"] if p["name"] == "anchor_core_rs"]
-          init_text = Path("anchor/__init__.py").read_text(encoding="utf-8")
-          readme_text = Path("README.md").read_text(encoding="utf-8")
-          init_match = re.search(r'^__version__\s*=\s*["\']([^"\']+)', init_text, re.MULTILINE)
-          readme_match = re.search(r'^\*\*Current release:\s*([^\s*]+)\*\*', readme_text, re.MULTILINE)
-          expected_tag = f"v{py_version}"
-
-          checks = {
-              "Cargo.toml": cargo_version == py_version,
-              "Cargo.lock": core_lock == [py_version],
-              "anchor/__init__.py": bool(init_match and init_match.group(1) == py_version),
-              "README.md": bool(readme_match and readme_match.group(1) == py_version),
-              "release tag": os.environ.get("RELEASE_TAG") == expected_tag,
-          }
-          for name, ok in checks.items():
-              print(f"{'OK' if ok else 'FAIL'}: {name}")
-          if not all(checks.values()):
-              raise SystemExit("Release tag and package metadata are not synchronized; refusing PyPI publication.")
-          print(f"All package metadata matches {expected_tag}.")
-          PY
+        run: python scripts/check_release_versions.py --tag "$RELEASE_TAG"
 
       - name: Download all wheel artifacts
         uses: actions/download-artifact@v8
@@ -181,8 +186,19 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+      - name: Record artifact digests
+        shell: bash
+        run: sha256sum dist/* | tee SHA256SUMS.txt
+
+      - name: Upload artifact digests
+        uses: actions/upload-artifact@v4
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }} # API-token authentication; configure this secret in the pypi environment.
+          name: release-sha256
+          path: SHA256SUMS.txt
+
+      - name: Publish to PyPI (Trusted Publishing + PEP 740 attestations)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # No password: the action exchanges the job's OIDC token with PyPI.
+          attestations: true
           skip-existing: true

@@ -3,3 +3,12 @@ repos:
     rev: v8.18.4
     hooks:
       - id: gitleaks
+
+  - repo: local
+    hooks:
+      - id: anchor-release-versions
+        name: Anchor release version consistency
+        entry: python scripts/check_release_versions.py
+        language: system
+        pass_filenames: false
+        files: '^(pyproject\.toml|Cargo\.toml|Cargo\.lock|README\.md|anchor/__init__\.py|canon\.yaml)$'

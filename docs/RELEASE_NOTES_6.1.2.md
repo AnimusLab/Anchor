@@ -254,6 +254,31 @@ The self-scan uses the repository's `.anchorignore`, which excludes `tests/`, `b
 
 ---
 
+## Supply chain and provenance
+
+> **Status of the 6.1.2 artifacts.** The 6.1.2 wheels and sdist were uploaded before this
+> workflow change and therefore carry **no PEP 740 provenance**. PyPI cannot add attestations
+> retroactively. The controls below apply from the next release onward.
+
+The release pipeline now uses **OIDC Trusted Publishing** instead of a long-lived
+`PYPI_API_TOKEN`:
+
+- the publish job requests `id-token: write` and exchanges a short-lived GitHub OIDC token with PyPI
+- `attestations: true` uploads **PEP 740 provenance** for every wheel and the sdist
+- the publish action is pinned to an immutable commit SHA, and `maturin` is pinned to `v1.14.1`
+- Cargo resolves with `--locked` for wheel builds, so `Cargo.lock` is authoritative
+- `SOURCE_DATE_EPOCH` is set to the tagged commit's timestamp for reproducible archives
+- SHA-256 digests of every artifact are recorded in the workflow log and uploaded as the
+  `release-sha256` artifact
+
+Verify a download on PyPI's file page (**Provenance**) or with the `pypi-attestations` tooling.
+Releases published before this change used the token workflow and therefore carry **no PyPI
+attestations**; they cannot be retroactively attested.
+
+See [`docs/RELEASE_SECURITY.md`](RELEASE_SECURITY.md) for the release standard and checklist.
+
+---
+
 ## Upgrade notes
 
 1. **No API removals.** Existing imports and decorator signatures continue to work.

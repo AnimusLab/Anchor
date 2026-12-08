@@ -4,6 +4,24 @@ All notable changes to Anchor are documented here.
 
 ## [Unreleased]
 
+### Added (audit chain and Structured Mode)
+
+- Decision Audit Chain (`anchor.ledger.dac`): hash-chained, HMAC-SHA256-signed, append-only JSONL log written by `@guard`
+  and `@enforce` in `anchor init` projects (off elsewhere; `ANCHOR_DAC=off` disables, `ANCHOR_DAC_PATH` and `ANCHOR_DAC_KEY`
+  override). `verify()` detects edits, deletions, reordering and bad signatures; `head()` supports external checkpoints.
+- `AuditEntry.adverse_action_reasons()`, `cims_payload()`, `eu_article12_record()`. The CIMS and Art. 12 layouts are provisional
+  and not validated against a regulator schema.
+- `@anchor.enforce(structured=True)`: prose or malformed decisions are blocked (STR-001/STR-002); attributions naming a
+  prohibited proxy are blocked (ETH-001) after normalizing `zip_code` / `zipCode` / `Zip-Code` to the taxonomy's terms.
+- `@anchor.enforce(authorize_amount=(amount_key, limit_key))`: blocks a missing or malformed authorization record (AUT-001) and
+  an amount over its limit (AUT-002) before the function runs.
+- `benchmarks/bench_anchor.py` (the harness the paper cites) and `scripts/rule_coverage.py` with `docs/IMPLEMENTATION_STATUS.md`,
+  which lists declared rules that have no detector yet.
+
+### Changed (audit chain and Structured Mode)
+
+- `enforce(human_in_the_loop=..., max_risk_threshold=...)` now warns: these options were accepted but never enforced.
+
 ### Added
 
 - `@guard`: payloads are also scanned after normalization (look-alike letters, zero-width

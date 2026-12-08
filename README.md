@@ -17,7 +17,8 @@ By executing compiled Abstract Syntax Tree (AST) query matchers and single-pass 
 
 - **Fast static scanning**: Rust backend engine utilizing parallel directory walking via `rayon` and memory-mapped files (`memmap2`).
 - **Zero-Copy Memory Boundaries**: Leverages PyO3 zero-copy buffer bridges to consume incoming network data frames straight from host ASGI server pools (like FastAPI) with zero heap allocation overhead.
-- **Asymmetric Cryptographic Identity**: Every compiled audit log is bundled into an tamper-evident Decision Audit Chain (DAC) block, sealed locally using Ed25519 asymmetric keys and verified via constant-time hashing (`subtle::ConstantTimeEq`).
+- **Decision Audit Chain (DAC)**: In an `anchor init` project, every guarded call (allowed or blocked) is appended to a local, hash-chained, HMAC-SHA256-signed JSONL ledger (`anchor/ledger/dac.py`). Editing or deleting a past entry breaks every later one; only hashes of inputs and outputs are stored. HMAC protects against anyone without the key, so keep the key off the audited host and export `chain.head()` to detect truncation. The Rust kernel also exposes Ed25519 signing primitives; they are not yet wired into the chain.
+- **Structured Mode**: `@anchor.enforce(structured=True)` rejects prose decisions and decisions that rely on prohibited proxy attributes; `@anchor.enforce(authorize_amount=("amount", "authorized_max"))` blocks an amount over its authorized limit before the function runs. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for which declared rules have a working detector.
 - **Active Self-Healing Interception**: Moves beyond passive post-mortem dashboards. If an active consumer agent drifts into an invariant violation, Anchor's runtime layer intercepts the thread, halts execution, and injects dynamic, domain-agnostic rerouting directives on the fly.
 
 ---

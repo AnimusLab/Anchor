@@ -53,3 +53,7 @@ pr.md
 .anchor/keys/*private*
 *.key
 scratch/
+
+# Decision Audit Chain: local ledger and its HMAC key
+.anchor/ledger/
+.anchor/keys/dac_hmac.key

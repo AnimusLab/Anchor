@@ -4,6 +4,14 @@ import contextlib
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _dac_off_by_default(monkeypatch):
+    """Tests must not write a Decision Audit Chain into the working tree; DAC tests opt in."""
+    monkeypatch.setenv("ANCHOR_DAC", "off")
+    monkeypatch.delenv("ANCHOR_DAC_PATH", raising=False)
+    monkeypatch.delenv("ANCHOR_DAC_KEY", raising=False)
+
+
 @pytest.fixture
 def isolated_fs(tmp_path_factory, monkeypatch):
     """Replacement for Click's deprecated ``CliRunner.isolated_filesystem()``.

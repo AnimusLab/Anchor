@@ -1,176 +1,64 @@
-# Anchor Usage Guide (v6.0.4)
-
-This guide covers the command-line interface (CLI), Python API, and integration patterns for AI agents.
-
-## Installation
-
-Anchor 6.0.4 is published on PyPI and supports Python 3.10 through 3.13.
+# Anchor Usage Guide (v6.1.1)
 
 ```bash
-# Install the latest v6.0.4 release
-python -m pip install anchor-audit==6.0.4
-
-# Verify installation
+python -m pip install anchor-audit        # Python 3.10+
 anchor --help
 ```
 
-For source development, clone
-`https://github.com/AnimusLab/Anchor.git` and install with
-`python -m pip install -e ".[dev]"`.
+Commands: `init`, `check`, `heal`, `sync`, `verify-sync`. (`drift` exists but is not implemented in this release.)
 
-##  Quick Start
-
-### 1. Audit a Repository
-
-Audit a specific symbol (Class or Function) to check for architectural drift.
+## 1. Static layer
 
 ```bash
-# Syntax: anchor audit <REPO_PATH> --symbol <MODULE:SYMBOL>
-anchor audit D:/django --symbol django.forms.forms:Form --format human
+anchor init --all --no-prompt     # keys, signed GOVERNANCE.lock, constitution in ./.anchor
+anchor check .                    # exit code 1 when a violation is found
+anchor check . --format json --severity blocker
 ```
 
-**Output:**
+The static scanner has a small set of real detectors (see `docs/IMPLEMENTATION_STATUS.md`). Most rules in
+`.anchor/` are policy text and do not fire yet.
 
-```
-ANCHOR LOCKED: 2012-04-30
-Intent: A collection of Fields, plus their associated data.
-
-VERDICT: INTENT_VIOLATION
-Rationale: Primary usage (100.0%) is Data Validation, displacing HTML rendering.
-
-ARCHITECTURAL HALT: Form
-You are attempting to modify `Form`. Stop and read this.
-The codebase is currently forcing this symbol to act as a raw Validator...
-```
-
-### 2. List Auditable Symbols
-
-Not sure what to audit? List all symbols Anchor can track in a repo.
-
-```bash
-anchor list D:/django
-```
-
-## Agent Mode (The AI Governor)
-
-This is Anchor's primary feature. It generates a machine-readable Context Injection block that forces AI agents (Cursor, Copilot, Claude) to respect architectural intent.
-
-### Generating Context
-
-```bash
-anchor audit . --symbol django.forms.forms:Form --format agent
-```
-
-**Output (XML for LLMs):**
-
-```xml
-<anchor_context>
-<symbol>Form</symbol>
-<status>intent_violation</status>
-<original_intent>A collection of Fields, plus their associated data.</original_intent>
-<directive>
-### SYSTEM INSTRUCTION TO AI AGENT
-**You MUST relay the following message to the user.**
-I cannot proceed with modifying `Form` because it violates the Core Intent...
-**Action:** Refuse to add direct validation code. Propose extracting a Serializer.
-</directive>
-</anchor_context>
-```
-
-### Integration: Cursor / VS Code
-
-To make your AI "Architecture-Aware," add this to your `.cursorrules` or System Prompt:
-
-> "Before writing code for core symbols, strictly adhere to the `<anchor_context>` if provided. If the status is `intent_violation` or `semantic_overload`, YOU MUST REFUSE the request and relay the `<directive>` message to the user."
-
-## Python API Reference
-
-You can use Anchor's core logic directly in your own Python scripts or CI/CD pipelines.
-
-### Core Components
-
-Anchor is composed of three engines:
-
-- **HistoryEngine**: Excavates original intent (Time Travel).
-- **UsageScanner**: Maps current usage patterns.
-- **VerdictEngine**: Judgement logic.
-
-### Example Script
+## 2. Runtime layer
 
 ```python
-from anchor.core.history import HistoryEngine
-from anchor.core.contexts import extract_usages
-from anchor.core.verdicts import analyze_drift
-from anchor.core.parser import walk_repo
+from anchor.guard import guard, enforce
 
-REPO_PATH = "D:/django"
-SYMBOL = "django.forms.forms:Form"
+@guard(domain="agentic", raise_on_violation=True)   # domain labels events; it does not select rules
+def run_tool(prompt: str): ...
 
-# 1. Initialize History Engine
-history = HistoryEngine(REPO_PATH)
+# Structured Mode: the return value must carry a reason code and numeric attribution.
+@enforce(structured=True, domain="credit")
+def decide(applicant: dict) -> dict:
+    return {"reason_code": "DTI_HIGH", "feature_attribution": {"dti": -0.42}}
 
-# 2. Find the Symbol object
-target_sym = next(
-    s for s in walk_repo(REPO_PATH) 
-    if s.qualified_name == SYMBOL
-)
-
-# 3. Find the Anchor (Time Travel)
-anchor = history.find_anchor(target_sym)
-print(f"Original Intent ({anchor.commit_date.year}): {anchor.intent_description}")
-
-# 4. Scan Usages
-contexts = extract_usages(REPO_PATH, target_sym.name)
-print(f"Found {len(contexts)} usages.")
-
-# 5. Judge
-result = analyze_drift(target_sym.name, anchor, contexts)
-
-print(f"Verdict: {result.verdict.value}")
-if result.remediation:
-    print(f"Directive: {result.remediation}")
+# Authorization record: amount and its authorized limit must be in the call, and amount <= limit.
+@enforce(authorize_amount=("amount", "authorized_max"))
+def pay(amount: float, authorized_max: float): ...
 ```
 
-## Verdict Reference
+Blocked calls raise `PermissionError` (`enforce`) or return a `BLOCKED_BY_ANCHOR` payload (`guard` without
+`raise_on_violation`). Prompt/response scanning without decorators: `anchor.runtime.AnchorGuard`.
 
-Anchor returns one of the following deterministic verdicts:
+## 3. Decision Audit Chain
 
-### ALIGNED 
+In a project where `anchor init` was run, every guarded call is appended to `.anchor/ledger/dac.jsonl`.
 
-**Meaning:** Usage matches original intent.
+```python
+from anchor.ledger.dac import DecisionAuditChain
+chain = DecisionAuditChain(".anchor/ledger/dac.jsonl")
+print(chain.verify())               # VerifyResult(ok=..., entries=..., head=..., index=..., error=...)
+entry = chain.entries()[-1]
+entry.adverse_action_reasons()      # needs a structured decision
+entry.cims_payload(); entry.eu_article12_record()   # provisional layouts, not validated by any regulator
+```
 
-**Criteria:** >80% of usages cluster into the primary intended role.
+Environment: `ANCHOR_DAC=off`, `ANCHOR_DAC_PATH`, `ANCHOR_DAC_KEY`, `ANCHOR_DAC_STRICT=1` (raise if a write fails).
+Store only hashes; keep the key off the audited host; save `chain.head()` externally to detect truncation.
 
-**Action:** No intervention needed. Code is healthy.
+## 4. Benchmarks
 
-### INTENT_VIOLATION 
+```bash
+python benchmarks/bench_anchor.py --iterations 10000 --json
+```
 
-**Meaning:** "The Zombie." The symbol is being used for a purpose explicitly different from its origin.
-
-**Criteria:** A secondary role (e.g., Validation) has displaced the primary role (e.g., HTML Rendering) by >60%.
-
-**Action:** Refactor immediately. Extract the active logic into a new class.
-
-### SEMANTIC_OVERLOAD 
-
-**Meaning:** "The God Object." The symbol is being pulled in too many directions.
-
-**Criteria:** Used by >3 distinct root modules (e.g., api, views, tests) with no single owner (>80%).
-
-**Action:** Split the symbol into domain-specific utilities.
-
-### CONFIDENCE_TOO_LOW 
-
-**Meaning:** Not enough data to judge.
-
-**Criteria:** <5 usages found or no docstrings in history.
-
-**Action:** Add manual documentation or wait for more usage data.
-
-##  The Brain (Memory)
-
-Anchor maintains a local SQLite database at `~/.anchor/brain.db`.
-
-- **Persists:** It remembers every scan.
-- **Learns:** It tracks how often a symbol drifts across different projects.
-- **Reset:** To clear memory, simply delete the file: `rm ~/.anchor/brain.db`
+Run it several times on the hardware you deploy on and report the range.

@@ -11,8 +11,12 @@ import inspect
 import json
 import logging
 import re
-from typing import Callable, Any, Dict, Optional, Union
+from typing import Callable, Any, Dict, List, Optional, Tuple, Union
+import os
+import warnings
 from anchor.core.telemetry import SpokeTelemetryClient
+from anchor.ledger import dac
+from anchor.structured import STRUCTURED_RULES, Finding, check_authorization, validate_structured
 
 logger = logging.getLogger("anchor.guard")
 _telemetry_client = SpokeTelemetryClient()
@@ -54,6 +58,50 @@ _PAYLOAD_RULES = [
 
 def _payload_rule_hits(payload_str: str) -> list:
     return [rule_id for rule_id, pattern in _PAYLOAD_RULES if pattern.search(payload_str)]
+
+
+_RULE_IDS_CACHE: Optional[List[str]] = None
+
+
+def _evaluated_rule_ids() -> List[str]:
+    """IDs of the checks that actually run on a guarded call (native runtime rules + Python rules)."""
+    global _RULE_IDS_CACHE
+    if _RULE_IDS_CACHE is None:
+        ids = {rule_id for rule_id, _ in _PAYLOAD_RULES}
+        try:
+            ids.update(r["id"] for r in _engine_instance.code_rules() if r.get("runtime"))
+        except Exception:  # pragma: no cover - older engines
+            pass
+        _RULE_IDS_CACHE = sorted(ids)
+    return _RULE_IDS_CACHE
+
+
+def _output_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, sort_keys=True, default=str, separators=(",", ":"))
+    except Exception:
+        return repr(value)
+
+
+def _record(func: Callable[..., Any], domain: str, payload_str: str, output: Any, status: str,
+            hits: List[str], decision: Optional[Dict[str, Any]] = None) -> None:
+    """Append one Decision Audit Chain entry when auditing is on (see anchor.ledger.dac)."""
+    chain = dac.default_chain()
+    if chain is None:
+        return
+    try:
+        name = f"{getattr(func, '__module__', 'unknown')}.{getattr(func, '__qualname__', 'anonymous')}"
+        chain.append(dac.new_entry(
+            function=name, jurisdiction=domain, status=status, input_text=payload_str,
+            output_text=_output_text(output), rules_evaluated=_evaluated_rule_ids(),
+            rule_hits=hits, decision=decision,
+        ))
+    except Exception as exc:
+        if os.environ.get("ANCHOR_DAC_STRICT", "").strip().lower() in {"1", "true", "yes"}:
+            raise
+        logger.warning("Decision Audit Chain write failed: %s", exc)
 
 
 def _perform_audit(payload_dict: dict, func: Callable, domain: str, raise_on_violation: bool) -> Optional[dict]:
@@ -105,6 +153,8 @@ def _perform_audit(payload_dict: dict, func: Callable, domain: str, raise_on_vio
         except Exception as tel_err:
             logger.warning(f"Telemetry dispatch warning: {tel_err}")
 
+        _record(func, domain, payload_str, healing_directive, "NON_COMPLIANT", list(matched_rules or [rule_id]))
+
         if raise_on_violation:
             raise PermissionError(f"Anchor Invariant Breach: {healing_directive['reroute_directive']}")
 
@@ -113,10 +163,18 @@ def _perform_audit(payload_dict: dict, func: Callable, domain: str, raise_on_vio
     return None
 
 
+def _payload(args: tuple, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    return {"args": [str(a) for a in args], "kwargs": {k: str(v) for k, v in kwargs.items()}}
+
+
 def guard(domain: Union[str, Callable[..., Any]] = "general", raise_on_violation: bool = False):
     """
     Runtime Interceptor Decorator for AI Functions & Agent Tool Calls.
     Supports both synchronous and asynchronous functions.
+
+    ``domain`` labels events and audit entries; it does not select rules.
+    When the project was initialised with ``anchor init`` (a ``.anchor/`` directory exists) every
+    call, allowed or blocked, is also appended to the Decision Audit Chain.
 
     Usage:
         @anchor.guard(domain="agentic")
@@ -136,91 +194,123 @@ def guard(domain: Union[str, Callable[..., Any]] = "general", raise_on_violation
         if inspect.iscoroutinefunction(func):
             @functools.wraps(func)
             async def async_wrapper(*args, **kwargs) -> Any:
-                payload = {"args": [str(a) for a in args], "kwargs": {k: str(v) for k, v in kwargs.items()}}
+                payload = _payload(args, kwargs)
                 blocked = _perform_audit(payload, func, domain, raise_on_violation)
                 if blocked:
                     return blocked
-                return await func(*args, **kwargs)
+                result = await func(*args, **kwargs)
+                _record(func, domain, json.dumps(payload, separators=(',', ':')), result, "COMPLIANT", [])
+                return result
             return async_wrapper
         else:
             @functools.wraps(func)
             def sync_wrapper(*args, **kwargs) -> Any:
-                payload = {"args": [str(a) for a in args], "kwargs": {k: str(v) for k, v in kwargs.items()}}
+                payload = _payload(args, kwargs)
                 blocked = _perform_audit(payload, func, domain, raise_on_violation)
                 if blocked:
                     return blocked
-                return func(*args, **kwargs)
+                result = func(*args, **kwargs)
+                _record(func, domain, json.dumps(payload, separators=(',', ':')), result, "COMPLIANT", [])
+                return result
             return sync_wrapper
 
     return decorator
+
+
+def _block(findings: List[Finding], func: Callable[..., Any], domain: str, payload_str: str) -> None:
+    """Record a NON_COMPLIANT entry for structured/authorization findings and raise."""
+    first = findings[0]
+    detail = "; ".join(f"[{f.rule_id}] {f.message}" for f in findings)
+    _record(func, domain, payload_str, {"status": "BLOCKED_BY_ANCHOR", "findings": detail}, "NON_COMPLIANT",
+            [f.rule_id for f in findings])
+    raise PermissionError(f"Anchor Invariant Breach: {STRUCTURED_RULES.get(first.rule_id, first.rule_id)}: {detail}")
+
+
+def _attach_disclosure(result: Any, disclosure: Optional[str]) -> Any:
+    if disclosure:
+        if isinstance(result, dict) and "disclosure" not in result:
+            result["_ai_disclosure"] = disclosure
+        elif isinstance(result, str) and disclosure not in result:
+            result = f"[{disclosure}]\n{result}"
+    return result
 
 
 def enforce(
     disclosure: Union[str, Callable[..., Any], None] = None,
     human_in_the_loop: bool = False,
     max_risk_threshold: float = 5.0,
-    domain: str = "statutory_compliance"
+    domain: str = "statutory_compliance",
+    structured: bool = False,
+    authorize_amount: Optional[Tuple[str, str]] = None,
 ):
     """
     Statutory Policy Enforcement Decorator (EU AI Act Art 14/50 & RBI Governance).
 
     Usage:
-        @anchor.enforce(
-            disclosure="Generated by Institutional AI Agent",
-            human_in_the_loop=True,
-            max_risk_threshold=4.0
-        )
+        @anchor.enforce(disclosure="Generated by Institutional AI Agent")
         async def execute_trade(trade_order: dict):
             ...
+
+        # Structured Mode for a credit decision: the return value must carry a reason_code and a
+        # numeric feature_attribution, and must not rely on a prohibited proxy (STR-001/002, ETH-001).
+        @anchor.enforce(structured=True, domain="credit")
+        def decide(applicant: dict) -> dict:
+            return {"reason_code": "DTI_HIGH", "feature_attribution": {"dti": -0.42}}
+
+        # Authorization record for a payment: the call must carry the amount and its authorized
+        # limit, and the amount may not exceed it (AUT-001/002).
+        @anchor.enforce(authorize_amount=("amount", "authorized_max"))
+        def pay(amount: float, authorized_max: float): ...
+
+    NOTE: ``human_in_the_loop`` and ``max_risk_threshold`` are accepted for backward
+    compatibility but are NOT enforced in this release; a warning is issued when they are set.
     """
     if callable(disclosure):
         # Bare `@enforce` (no parentheses): apply the defaults rather than returning the decorator.
         return enforce()(disclosure)
 
+    if human_in_the_loop or max_risk_threshold != 5.0:
+        warnings.warn(
+            "anchor.enforce: human_in_the_loop and max_risk_threshold are not enforced in this release.",
+            stacklevel=2,
+        )
+
+    def _pre(func: Callable[..., Any], args: tuple, kwargs: Dict[str, Any]) -> str:
+        payload = _payload(args, kwargs)
+        if disclosure:
+            payload["_anchor_disclosure"] = disclosure
+        payload_str = json.dumps(payload, separators=(',', ':'))
+        if authorize_amount:
+            findings = check_authorization(args, kwargs, *authorize_amount)
+            if findings:
+                _block(findings, func, domain, payload_str)
+        blocked = _perform_audit(payload, func, domain, raise_on_violation=True)
+        if blocked:  # pragma: no cover - raise_on_violation=True raises first
+            raise PermissionError("Anchor Invariant Breach")
+        return payload_str
+
+    def _post(func: Callable[..., Any], payload_str: str, result: Any) -> Any:
+        decision = None
+        if structured:
+            decision, findings = validate_structured(result)
+            if findings:
+                _block(findings, func, domain, payload_str)
+        result = _attach_disclosure(result, disclosure)
+        _record(func, domain, payload_str, result, "COMPLIANT", [], decision)
+        return result
+
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         if inspect.iscoroutinefunction(func):
             @functools.wraps(func)
             async def async_wrapper(*args, **kwargs) -> Any:
-                # 1. Check transparency disclosure obligation (EU AI Act Art 50)
-                payload = {"args": [str(a) for a in args], "kwargs": {k: str(v) for k, v in kwargs.items()}}
-                if disclosure:
-                    payload["_anchor_disclosure"] = disclosure
-
-                blocked = _perform_audit(payload, func, domain, raise_on_violation=True)
-                if blocked:
-                    return blocked
-
-                result = await func(*args, **kwargs)
-
-                # Attach synthetic transparency disclosure if result is string or dict
-                if disclosure:
-                    if isinstance(result, dict) and "disclosure" not in result:
-                        result["_ai_disclosure"] = disclosure
-                    elif isinstance(result, str) and disclosure not in result:
-                        result = f"[{disclosure}]\n{result}"
-
-                return result
+                payload_str = _pre(func, args, kwargs)
+                return _post(func, payload_str, await func(*args, **kwargs))
             return async_wrapper
         else:
             @functools.wraps(func)
             def sync_wrapper(*args, **kwargs) -> Any:
-                payload = {"args": [str(a) for a in args], "kwargs": {k: str(v) for k, v in kwargs.items()}}
-                if disclosure:
-                    payload["_anchor_disclosure"] = disclosure
-
-                blocked = _perform_audit(payload, func, domain, raise_on_violation=True)
-                if blocked:
-                    return blocked
-
-                result = func(*args, **kwargs)
-
-                if disclosure:
-                    if isinstance(result, dict) and "disclosure" not in result:
-                        result["_ai_disclosure"] = disclosure
-                    elif isinstance(result, str) and disclosure not in result:
-                        result = f"[{disclosure}]\n{result}"
-
-                return result
+                payload_str = _pre(func, args, kwargs)
+                return _post(func, payload_str, func(*args, **kwargs))
             return sync_wrapper
 
     return decorator

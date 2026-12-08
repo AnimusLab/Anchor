@@ -123,6 +123,33 @@ const CODE_RULES: &[CodeRule] = &[
         // anchor: ignore SEC-004 -- pattern definition, not a violation
         pattern: r#"open\s*\(\s*['"](/etc/(passwd|shadow)|[^'"]*\.ssh/id_\w+|[^'"]*\.aws/credentials)['"]"#,
     },
+    CodeRule {
+        rule_id: "ETH-001",
+        statute: "ECOA-701",
+        name: "Prohibited Proxy Used as a Model Feature",
+        // Static-only: at runtime ETH-001 is enforced by Structured Mode, which
+        // normalizes camelCase/kebab/snake spellings. A source scan can only see
+        // the literal spelling, so this rule deliberately looks for a proxy term
+        // inside a feature list or a dataframe column selection rather than
+        // flagging every occurrence of the word (e.g. a mailing address).
+        runtime_message: None,
+        runtime_pattern: None,
+        // anchor: ignore ETH-001 -- pattern definition, not a violation
+        pattern: r#"(?i)(\b(features?|feature[_\s-]?names?|feature[_\s-]?columns?|predictors?|input[_\s-]?columns?|model[_\s-]?inputs?|training[_\s-]?columns?)\b\s*[:=]\s*[\[\(][^\]\)\n]*["'](zip[_\s-]?code|zipcode|post[_\s-]?code|postal[_\s-]?code|neigh(?:bo|bou)rhood|school[\s_-]?district|property[\s_-]?value|community[\s_-]?profile|urban[\s_-]?density|location[\s_-]?based[\s_-]?risk)["']|\b(df|data|frame|dataset|training[\s_-]?data|test[\s_-]?data)\s*\[\s*\[\s*["'](zip[_\s-]?code|zipcode|neigh(?:bo|bou)rhood)["'])"#,
+    },
+    CodeRule {
+        rule_id: "OPS-001",
+        statute: "FINOS-RI11",
+        name: "Deprecated Execution Path Re-enabled",
+        // Knight Capital (2012): a retired order-routing function was still
+        // reachable on one server during a rollout. The declared OPS-001 rule
+        // covers operational failure in critical financial infrastructure, which
+        // is what an accidentally re-enabled legacy path produces.
+        runtime_message: None,
+        runtime_pattern: None,
+        // anchor: ignore OPS-001 -- pattern definition, not a violation
+        pattern: r#"(?i)(\bpower[_\s-]?peg\b|\b(?:re[-\s]?)?(?:enable|activate)[_\s-]?(?:deprecated|legacy)[_\s-]?(?:path|mode|handler|strategy|engine)\b|\b(?:deprecated|legacy)[_\s-]?(?:path|mode|handler|strategy|engine)\b\s*[:=]\s*(?:true|1|["']?(?:on|enabled|active)["']?))"#,
+    },
 ];
 
 /// Core Anchor Governance Engine (Rust Core Kernel)

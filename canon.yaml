@@ -1,0 +1,59 @@
+
+schema_version: "1.0"
+
+package:
+  id: "anchor"
+  name: "Anchor"
+  version: "6.1.2"
+  root: "."
+
+sources:
+  - id: "owasp-llm"
+    name: "OWASP LLM Top 10"
+    adapter: "github_repository"
+    url: "https://github.com/OWASP/Top10-for-LLMs"
+    format: "markdown"
+    revision: "main"
+    enabled: true
+    fetch_interval_seconds: 86400
+
+targets:
+  - id: "owasp-governance"
+    path: "anchor/governance/frameworks/OWASP_LLM.anchor"
+    format: "yaml"
+    enabled: true
+    extraction:
+      collections:
+        - path: "/rules"
+          shape: "list"
+          id_field: "id"
+          kind: "governance_rule"
+
+  - id: "anchor-policy"
+    path: "anchor/governance/policy.anchor"
+    format: "yaml"
+    enabled: true
+    extraction:
+      collections:
+        - path: "/rules"
+          shape: "mapping"
+          key_as_id: true
+          kind: "policy_override"
+
+  - id: "anchor-mitigations"
+    path: "anchor/governance/mitigation.anchor"
+    format: "yaml"
+    enabled: true
+    extraction:
+      collections:
+        - path: "/mitigations"
+          shape: "list"
+          id_field: "id"
+          kind: "mitigation"
+
+mappings: []
+
+update_policy:
+  mode: "propose"
+  require_approval: true
+  validate_before_apply: true

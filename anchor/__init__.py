@@ -4,5 +4,5 @@ Anchor: The Federated Governance Engine for AI
 
 from anchor.guard import guard, enforce
 
-__version__ = "6.1.1"
+__version__ = "6.1.2"
 __all__ = ["guard", "enforce"]

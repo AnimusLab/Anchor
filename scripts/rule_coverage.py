@@ -36,7 +36,7 @@ def detectors():
     found = {}
     rs = (ROOT / "src" / "lib.rs").read_text(encoding="utf-8")
     for rid in re.findall(r'rule_id:\s*"([A-Z]+-\d+)"', rs):
-        found.setdefault(rid, "Rust scanner (static + runtime)")
+        found.setdefault(rid, "Rust scanner")
     guard = (ROOT / "anchor" / "guard.py").read_text(encoding="utf-8-sig")
     for rid in re.findall(r'\(\s*"([A-Z]+-\d+)"\s*,\s*re\.compile', guard):
         found.setdefault(rid, "Python payload rule (@guard)")
@@ -44,7 +44,8 @@ def detectors():
         for rid in re.findall(r'"((?:PRM|RSP)-\d+)"', path.read_text(encoding="utf-8-sig")):
             found.setdefault(rid, f"Python interceptor ({path.stem})")
     for rid in ("STR-001", "STR-002", "ETH-001", "AUT-001", "AUT-002"):
-        found[rid] = "Structured Mode (@enforce)"
+        # ETH-001 also has a static Rust detector, so merge rather than overwrite.
+        found[rid] = f"{found[rid]} + Structured Mode (@enforce)" if rid in found else "Structured Mode (@enforce)"
     return found
 
 

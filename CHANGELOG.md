@@ -4,6 +4,14 @@ All notable changes to Anchor are documented here.
 
 ## [Unreleased]
 
+### Added (static detectors)
+
+- Static ETH-001 detection for prohibited proxies used as model features (`features = ["zip_code"]`,
+  `df[["zip_code"]]`). Address fields that are not model inputs are deliberately not flagged.
+- Static OPS-001 detection for re-enabled deprecated execution paths (`power_peg`, `legacy_mode = True`,
+  `enable_deprecated_path`), covering the Knight Capital failure mode. Both detectors run on the Rust
+  scanner; ETH-001 remains additionally enforced at runtime by Structured Mode.
+
 ### Added (audit chain and Structured Mode)
 
 - Decision Audit Chain (`anchor.ledger.dac`): hash-chained, HMAC-SHA256-signed, append-only JSONL log written by `@guard`

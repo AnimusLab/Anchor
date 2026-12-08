@@ -28,6 +28,40 @@ def test_layer1_no_false_positive_on_safe_calls(tmp_path, code):
     assert "SEC-010" not in scan_rules(tmp_path, code)
 
 
+@pytest.mark.parametrize("code", [
+    'features = ["dti", "zip_code", "income"]\n',
+    "cols = df[['zip_code', 'income']]\n",
+    'feature_names = ["neighborhood"]\n',
+])
+def test_layer1_flags_prohibited_proxy_features(tmp_path, code):
+    assert "ETH-001" in scan_rules(tmp_path, code)
+
+
+@pytest.mark.parametrize("code", [
+    'address = {"zip_code": "94103"}\n',
+    "shipping_zip_code = customer.postal_code\n",
+])
+def test_layer1_allows_address_fields_that_are_not_model_features(tmp_path, code):
+    assert "ETH-001" not in scan_rules(tmp_path, code)
+
+
+@pytest.mark.parametrize("code", [
+    "power_peg(order)\n",
+    "if enable_deprecated_path:\n    route(order)\n",
+    "legacy_mode = True\n",
+])
+def test_layer1_flags_re_enabled_deprecated_execution_paths(tmp_path, code):
+    assert "OPS-001" in scan_rules(tmp_path, code)
+
+
+@pytest.mark.parametrize("code", [
+    "legacy_mode_documented = True\n",
+    "power = compute_watts(payload)\n",
+])
+def test_layer1_allows_benign_legacy_naming(tmp_path, code):
+    assert "OPS-001" not in scan_rules(tmp_path, code)
+
+
 @guard(domain="finance")
 def _tool(payload):
     return "ran"

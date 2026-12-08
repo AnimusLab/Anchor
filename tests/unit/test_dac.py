@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 
 import pytest
@@ -123,7 +124,11 @@ def test_generated_key_is_private_and_gitignored(tmp_path, monkeypatch):
     c = DecisionAuditChain(path)
     c.append(_entry(0))
     key_file = tmp_path / ".anchor" / "keys" / "dac_hmac.key"
-    assert key_file.exists() and (key_file.stat().st_mode & 0o077) == 0
+    assert key_file.exists()
+    if os.name != "nt":
+        # Windows does not expose POSIX group/other bits; security there comes
+        # from the parent directory ACL, so the mode check only applies on POSIX.
+        assert (key_file.stat().st_mode & 0o077) == 0
     assert ".anchor/keys/dac_hmac.key" in (tmp_path / ".gitignore").read_text().splitlines()
     assert DecisionAuditChain(path).verify().ok  # key reloaded from disk
 

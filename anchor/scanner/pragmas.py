@@ -32,6 +32,7 @@ _NEUTRALISE_RE = re.compile(r"(anchor\s*:\s*)ignore", re.IGNORECASE)
 _RULE_ID_RE = re.compile(r"\b[A-Z]{2,6}-[A-Z0-9]{1,4}\b")
 _REASON_SPLIT_RE = re.compile(r"\s--(?:\s|$)")
 _COMMENT_ONLY_RE = re.compile(r"^\s*(?:#|//|/\*|\*|--|<!--|;)")
+_DETECTOR_METADATA_RE = re.compile(r"^\s*(?:runtime_)?pattern\s*:", re.IGNORECASE)
 
 # Legacy rule IDs that older pragmas (and `anchor heal`) use for the engine rules
 # that now carry SEC-* IDs. A pragma naming the legacy ID still covers the new one.
@@ -127,6 +128,36 @@ def filter_violations(violations: Iterable[dict]) -> List[dict]:
             continue
         kept.append(v)
     return kept
+
+
+def filter_detector_metadata_findings(violations: Iterable[dict]) -> Tuple[List[dict], int]:
+    """Avoid treating regex declarations in .anchor policy data as executable source code.
+
+    The detector definitions themselves can contain the same phrases they are designed to
+    detect. They remain protected by the signed governance lock; this only filters matches
+    on YAML ``pattern``/``runtime_pattern`` declaration lines in .anchor files.
+    """
+    line_cache: Dict[str, List[str]] = {}
+    kept: List[dict] = []
+    suppressed = 0
+    for violation in violations:
+        path = str(violation.get("file", ""))
+        if not path.lower().endswith(".anchor"):
+            kept.append(violation)
+            continue
+        if path not in line_cache:
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as source:
+                    line_cache[path] = source.read().splitlines()
+            except OSError:
+                line_cache[path] = []
+        line_number = int(violation.get("line", 0) or 0)
+        lines = line_cache[path]
+        if 1 <= line_number <= len(lines) and _DETECTOR_METADATA_RE.match(lines[line_number - 1]):
+            suppressed += 1
+        else:
+            kept.append(violation)
+    return kept, suppressed
 
 
 def _has_pragma(path: str) -> bool:

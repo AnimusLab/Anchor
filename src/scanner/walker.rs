@@ -1,9 +1,23 @@
 use memmap2::MmapOptions;
 use rayon::prelude::*;
 use regex::RegexSet;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
+
+pub const SUPPORTED_EXTENSIONS: &[&str] = &[
+    "py", "ts", "tsx", "js", "jsx", "go", "rs", "c", "cpp", "cc", "cxx", "h", "hpp", "cs", "rb",
+    "php", "swift", "kt", "kts", "scala", "sh", "bash", "zsh", "anchor", "yaml", "yml", "json",
+];
+
+pub struct FileInventory {
+    pub discovered_files: usize,
+    pub candidates: Vec<PathBuf>,
+    pub excluded_files: usize,
+    pub unsupported_by_extension: BTreeMap<String, usize>,
+    pub walk_errors: usize,
+}
 
 pub struct ScannedFileResult {
     pub file_path: String,
@@ -20,53 +34,92 @@ pub struct LineViolationMatch {
 pub struct DirectoryScanner;
 
 impl DirectoryScanner {
-    /// Recursively collect all relevant code files (.py, .ts, .tsx, .js, .go, .rs)
-    pub fn collect_files(root: &Path) -> Vec<PathBuf> {
-        WalkDir::new(root)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file())
-            .filter(|e| {
-                let p = e.path();
-                // Exclude .git, .anchor, node_modules, build dirs, venvs, and compiled output
-                let p_str = p.to_string_lossy();
-                // Check path component by component to avoid false matches (e.g. "distribute")
-                let is_excluded = p.components().any(|c| {
-                    let s = c.as_os_str().to_string_lossy();
-                    matches!(s.as_ref(),
-                        ".git" | ".anchor" | "node_modules" | "__pycache__" |
-                        "target" | ".venv" | ".next" | "dist" | "build"
-                    )
-                });
-                // Also exclude by substring for dot-prefixed dirs that components may miss
-                let has_excluded_prefix = p_str.contains(".git") || p_str.contains(".anchor")
-                    || p_str.contains(".venv") || p_str.contains(".next");
-                if is_excluded || has_excluded_prefix {
-                    return false;
-                }
-                if let Some(ext) = p.extension() {
-                    let s = ext.to_string_lossy().to_lowercase();
-                    matches!(
-                        s.as_str(),
-                        "py" | "ts" | "tsx" | "js" | "jsx" | "go" | "rs" | "c" | "cpp" | "cc" | "cxx" | "h" | "hpp" | "cs" | "rb" | "php" | "swift" | "kt" | "kts" | "scala" | "sh" | "bash" | "zsh" | "anchor" | "yaml" | "yml" | "json"
-                    )
-                } else {
-                    false
-                }
+    /// Inventory files and select the source/config formats supported by the native rules.
+    pub fn inventory(root: &Path) -> FileInventory {
+        let mut inventory = FileInventory {
+            discovered_files: 0,
+            candidates: Vec::new(),
+            excluded_files: 0,
+            unsupported_by_extension: BTreeMap::new(),
+            walk_errors: 0,
+        };
 
-            })
-            .map(|e| e.path().to_path_buf())
-            .collect()
+        for entry in WalkDir::new(root) {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => {
+                    inventory.walk_errors += 1;
+                    continue;
+                }
+            };
+            let path = entry.path();
+            let is_file =
+                entry.file_type().is_file() || (entry.file_type().is_symlink() && path.is_file());
+            if !is_file {
+                continue;
+            }
+            inventory.discovered_files += 1;
+
+            let is_excluded = path.components().any(|component| {
+                let part = component.as_os_str().to_string_lossy();
+                matches!(
+                    part.as_ref(),
+                    ".git"
+                        | ".anchor"
+                        | "node_modules"
+                        | "__pycache__"
+                        | "target"
+                        | ".venv"
+                        | ".next"
+                        | "dist"
+                        | "build"
+                )
+            });
+            if is_excluded || entry.file_type().is_symlink() {
+                inventory.excluded_files += 1;
+                continue;
+            }
+
+            let extension = path
+                .extension()
+                .map(|value| value.to_string_lossy().to_lowercase());
+            match extension {
+                Some(extension) if SUPPORTED_EXTENSIONS.contains(&extension.as_str()) => {
+                    inventory.candidates.push(path.to_path_buf());
+                }
+                Some(extension) => {
+                    *inventory
+                        .unsupported_by_extension
+                        .entry(format!(".{extension}"))
+                        .or_insert(0) += 1;
+                }
+                None => {
+                    *inventory
+                        .unsupported_by_extension
+                        .entry("(no extension)".to_string())
+                        .or_insert(0) += 1;
+                }
+            }
+        }
+        inventory
+    }
+
+    /// Recursively collect native scanner candidate files.
+    pub fn collect_files(root: &Path) -> Vec<PathBuf> {
+        Self::inventory(root).candidates
     }
 
     /// Parallel scan across files using rayon and memmap2 line-by-line matching
-    pub fn scan_parallel_with_regex(files: &[PathBuf], regex_set: &RegexSet) -> Vec<ScannedFileResult> {
+    pub fn scan_parallel_with_regex(
+        files: &[PathBuf],
+        regex_set: &RegexSet,
+    ) -> Vec<ScannedFileResult> {
         files
             .par_iter()
             .filter_map(|path| {
                 let file = File::open(path).ok()?;
                 let metadata = file.metadata().ok()?;
-                
+
                 // Safe 0-byte check to prevent memmap2 panics
                 if metadata.len() == 0 {
                     return Some(ScannedFileResult {
@@ -94,7 +147,12 @@ impl DirectoryScanner {
                     }
 
                     // Skip pure comment lines (they can't be violations themselves)
-                    if trimmed.starts_with('#') || trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') || trimmed.starts_with("{/*") {
+                    if trimmed.starts_with('#')
+                        || trimmed.starts_with("//")
+                        || trimmed.starts_with("/*")
+                        || trimmed.starts_with('*')
+                        || trimmed.starts_with("{/*")
+                    {
                         continue;
                     }
 

@@ -4,7 +4,7 @@ schema_version: "1.0"
 package:
   id: "anchor"
   name: "Anchor"
-  version: "6.1.2"
+  version: "6.1.3"
   root: "."
 
 sources:

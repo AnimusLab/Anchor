@@ -8,7 +8,9 @@ import json
 import shutil
 import warnings
 import functools
-from pathlib import Path
+import shlex
+import subprocess
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import click
 from typing import Dict, Any, List
 
@@ -277,7 +279,7 @@ def _collect_violations(target_dir: str, severity: str = "error", engine=None):
     Filters, in order: correctly scoped ``# anchor: ignore`` pragmas, ``.anchorignore``
     patterns, effective severity, and the ``--severity`` threshold.
     """
-    from anchor.scanner.pragmas import apply_pragmas, filter_violations
+    from anchor.scanner.pragmas import apply_pragmas, filter_detector_metadata_findings, filter_violations
     from anchor.scanner.supplemental import scan_supplemental
 
     engine = engine or AnchorEngine()
@@ -288,7 +290,10 @@ def _collect_violations(target_dir: str, severity: str = "error", engine=None):
     }
 
     raw_violations = apply_pragmas(engine, target_dir, detailed_res.get("violations", []))
-    raw_violations = raw_violations + filter_violations(scan_supplemental(target_dir, raw_violations))
+    supplemental_coverage = {}
+    supplemental_violations = scan_supplemental(target_dir, raw_violations, coverage=supplemental_coverage)
+    raw_violations = raw_violations + filter_violations(supplemental_violations)
+    raw_violations, detector_metadata_suppressed = filter_detector_metadata_findings(raw_violations)
     for v in raw_violations:
         _relabel_for_language(v)
     filtered_violations = []
@@ -302,6 +307,9 @@ def _collect_violations(target_dir: str, severity: str = "error", engine=None):
         v["severity"] = _effective_severity(v)
     _threshold = _SEVERITY_RANK[severity]
     filtered_violations = [v for v in filtered_violations if _SEVERITY_RANK[v["severity"]] >= _threshold]
+    detailed_res = dict(detailed_res)
+    detailed_res["supplemental_coverage"] = supplemental_coverage
+    detailed_res["detector_metadata_findings_suppressed"] = detector_metadata_suppressed
     return detailed_res, filtered_violations
 
 @click.group()
@@ -318,7 +326,7 @@ def cli():
 @click.option("--domains", default=None, help="Comma-separated domains to load (or 'all').")
 @click.option("--frameworks", default=None, help="Comma-separated frameworks to load (e.g. finos,owasp,nist).")
 @click.option("--regulators", default=None, help="Comma-separated regulators to load (e.g. rbi,eu,sebi).")
-@click.option("--all", "all_items", is_flag=True, help="Load all domains, frameworks, and regulators.")
+@click.option("--all", "all_items", is_flag=True, help="Use all bundled governance packs (the default in this release).")
 @click.option("--no-prompt", is_flag=True, help="Non-interactive initialization mode.")
 @click.option("--gitignore", is_flag=True, help="Explicitly add .anchor/cache/ to .gitignore.")
 @click.option("--hook", is_flag=True, help="Explicitly install git pre-commit hook.")
@@ -326,9 +334,14 @@ def cli():
 @click.option("--project-key", default=None, help="Enterprise Project Key.")
 def init(domains, frameworks, regulators, all_items, no_prompt, gitignore, hook, hub_key, project_key):
     """Initialise Anchor governance, keys, and constitution in a repository."""
-    if not no_prompt and not sys.stdin.isatty():
+    if not no_prompt and not _stdin_is_interactive():
         # CI / Docker / piped stdin: nobody can answer prompts, so never block.
         no_prompt = True
+    if domains or frameworks or regulators:
+        click.secho(
+            "Selective governance-pack loading is not implemented; all bundled packs will be copied.",
+            fg="yellow",
+        )
     engine = AnchorEngine()
     click.echo("\n🛡️  Anchor Governance Kernel — Repository Initialization\n")
 
@@ -349,6 +362,9 @@ def init(domains, frameworks, regulators, all_items, no_prompt, gitignore, hook,
                 shutil.copytree(s, d, dirs_exist_ok=True)
             elif os.path.isfile(s) and not os.path.exists(d):
                 shutil.copy2(s, d)
+
+    if all_items:
+        click.echo("All bundled governance packs selected (this is also the current default).")
 
     policy_path = os.path.join(dot_anchor, "policy.anchor")
     if not os.path.exists(policy_path):
@@ -382,7 +398,6 @@ def init(domains, frameworks, regulators, all_items, no_prompt, gitignore, hook,
         click.echo("   ignoring only local build caches and private identity keys.")
         click.echo("   Benefit: Keeps local temporary build caches out of team pull requests.")
         resp = click.prompt("   Add `.anchor/cache/` to `.gitignore`?", default="Y", show_choices=False).strip().lower()
-        click.echo("   Add `.anchor/cache/` to `.gitignore`? [Y/n]: " + (resp if resp else "y"))
         add_gitignore = resp in ["", "y", "yes"]
 
     private_key_entry = ".anchor/keys/ed25519_private.pem"
@@ -405,27 +420,17 @@ def init(domains, frameworks, regulators, all_items, no_prompt, gitignore, hook,
         click.echo("   preventing security leaks or compliance violations from entering git history.")
         click.echo("   (Existing hooks will be safely backed up to .git/hooks/pre-commit.bak)")
         resp = click.prompt("   Install Git pre-commit hook?", default="N", show_choices=False).strip().lower()
-        click.echo("   Install Git pre-commit hook? [y/N]: " + (resp if resp else "n"))
         install_hook = resp in ["y", "yes"]
 
-    if install_hook and os.path.exists(".git"):
-        hooks_dir = os.path.join(".git", "hooks")
-        os.makedirs(hooks_dir, exist_ok=True)
-        pre_commit_path = os.path.join(hooks_dir, "pre-commit")
-
-        if os.path.exists(pre_commit_path):
-            shutil.copy(pre_commit_path, f"{pre_commit_path}.bak")
-            click.secho(f"   [BACKUP] Existing pre-commit hook backed up to {pre_commit_path}.bak", fg="yellow")
-
-        import shlex
-        hook_content = _PRE_COMMIT_HOOK.replace("__PYTHON__", shlex.quote(sys.executable or "python3"))
-        with open(pre_commit_path, "w", encoding="utf-8") as f:
-            f.write(hook_content)
-        try:
-            os.chmod(pre_commit_path, 0o755)
-        except Exception:
-            pass
-        click.secho("   [OK] Installed Git pre-commit hook", fg="green")
+    if install_hook:
+        hooks_dir = _git_hooks_dir()
+        if hooks_dir is None:
+            click.secho("   [SKIP] Git pre-commit hook not installed (not inside a Git repository)", fg="yellow")
+        else:
+            result = _install_pre_commit_hook(hooks_dir, sys.executable or "python3")
+            if result == "backed_up":
+                click.secho(f"   [BACKUP] Existing custom hook saved to {hooks_dir / 'pre-commit.bak'}", fg="yellow")
+            click.secho("   [OK] Installed Git pre-commit hook", fg="green")
     else:
         click.secho("   [SKIP] Git pre-commit hook not installed", fg="yellow")
 
@@ -441,7 +446,6 @@ def init(domains, frameworks, regulators, all_items, no_prompt, gitignore, hook,
             click.echo("     ✓ Support for key rotation & revocation")
             click.echo("   (Only your PUBLIC key is uploaded. Your PRIVATE key NEVER leaves your machine.)")
             resp = click.prompt("   Register public identity with AnimusLab Registry? (not yet available in this release)", default="N", show_choices=False).strip().lower()
-            click.echo("   Register public identity with AnimusLab Registry? [y/N]: " + (resp if resp else "n"))
             register_pub = resp in ["y", "yes"]
 
         if register_pub:
@@ -459,6 +463,10 @@ def init(domains, frameworks, regulators, all_items, no_prompt, gitignore, hook,
     click.secho("\n✅ Anchor initialization complete. Created `.anchor/` governance package.", fg="green", bold=True)
 
     click.echo("   Run `anchor check .` to start auditing!\n")
+
+
+def _stdin_is_interactive() -> bool:
+    return bool(getattr(sys.stdin, "isatty", lambda: False)())
 
 
 def _ensure_gitignore_entries(entries: List[str]) -> bool:
@@ -481,6 +489,7 @@ def _ensure_gitignore_entries(entries: List[str]) -> bool:
 
 
 _PRE_COMMIT_HOOK = """#!/bin/sh
+# anchor-managed-pre-commit:v1
 # Installed by `anchor init`: scans the files staged for this commit.
 echo "[Anchor] Checking staged files for compliance..."
 ANCHOR_PY=__PYTHON__
@@ -499,6 +508,98 @@ done
 IFS=$OLDIFS
 exit $STATUS
 """
+
+
+def _git_hooks_dir(cwd: Path | str = ".") -> Path | None:
+    """Resolve Git's hooks directory, including linked worktrees."""
+    if not (Path(cwd) / ".git").exists():
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--git-path", "hooks"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    hooks_dir = Path(result.stdout.strip())
+    return (Path(cwd) / hooks_dir).resolve() if not hooks_dir.is_absolute() else hooks_dir.resolve()
+
+
+def _install_pre_commit_hook(hooks_dir: Path, python_executable: str) -> str:
+    """Install the Anchor hook without replacing an existing backup. Return installation state."""
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook_path = hooks_dir / "pre-commit"
+    backup_path = hooks_dir / "pre-commit.bak"
+    hook_content = _PRE_COMMIT_HOOK.replace(
+        "__PYTHON__",
+        _quote_hook_executable(python_executable),
+    )
+    backup_state = "none"
+
+    if hook_path.exists():
+        existing = hook_path.read_text(encoding="utf-8", errors="replace")
+        if "# anchor-managed-pre-commit:v1" not in existing:
+            if backup_path.exists():
+                raise click.ClickException(
+                    f"Refusing to overwrite existing backup: {backup_path}. "
+                    "Move it aside before replacing the custom pre-commit hook."
+                )
+            with backup_path.open("xb") as backup:
+                backup.write(hook_path.read_bytes())
+            shutil.copystat(hook_path, backup_path)
+            backup_state = "backed_up"
+
+    temporary_path = hooks_dir / "pre-commit.anchor-tmp"
+    try:
+        temporary_path.write_text(hook_content, encoding="utf-8", newline="\n")
+        os.replace(temporary_path, hook_path)
+    finally:
+        if temporary_path.exists():
+            temporary_path.unlink()
+    try:
+        os.chmod(hook_path, 0o755)
+    except OSError:
+        pass
+    return backup_state
+
+
+def _quote_hook_executable(python_executable: str, windows: bool | None = None) -> str:
+    """Quote an interpreter path for the POSIX shell used by Git hooks on all platforms."""
+    windows = os.name == "nt" if windows is None else windows
+    executable = PureWindowsPath(python_executable).as_posix() if windows else PurePosixPath(python_executable).as_posix()
+    return shlex.quote(executable)
+
+
+@cli.group("hook")
+def hook_group():
+    """Manage Anchor's optional Git hooks."""
+
+
+@hook_group.command("uninstall")
+def hook_uninstall():
+    """Remove Anchor's pre-commit hook and restore a saved custom hook, if present."""
+    hooks_dir = _git_hooks_dir()
+    if hooks_dir is None:
+        raise click.ClickException("Not inside a Git repository; no hook was changed.")
+    hook_path = hooks_dir / "pre-commit"
+    backup_path = hooks_dir / "pre-commit.bak"
+    if not hook_path.is_file():
+        click.echo("No pre-commit hook is installed.")
+        return
+    existing = hook_path.read_text(encoding="utf-8", errors="replace")
+    if "# anchor-managed-pre-commit:v1" not in existing:
+        raise click.ClickException("The current pre-commit hook is not managed by Anchor; it was left unchanged.")
+    if backup_path.exists():
+        os.replace(backup_path, hook_path)
+        click.echo("Restored the saved custom pre-commit hook.")
+    else:
+        hook_path.unlink()
+        click.echo("Removed Anchor's pre-commit hook.")
 
 
 def _packaged_governance_dir():
@@ -608,6 +709,15 @@ def check(ctx, paths, fmt, severity, model, metadata, context):
 
     risk_score = 0.0 if is_compliant else min(10.0, total_violations * 2.5)
     risk_level = "LOW" if risk_score < 3.0 else ("MEDIUM" if risk_score < 7.0 else "CRITICAL")
+    from anchor.scanner.coverage import build_scan_coverage
+    scan_coverage = build_scan_coverage(
+        target_dir,
+        detailed_res,
+        detailed_res.get("supplemental_coverage", {}),
+        engine,
+        _declared_rule_severities().keys(),
+        detailed_res.get("detector_metadata_findings_suppressed", 0),
+    )
 
     dot_anchor = ".anchor"
     reports_dir = os.path.join(dot_anchor, "reports")
@@ -616,7 +726,13 @@ def check(ctx, paths, fmt, severity, model, metadata, context):
     os.makedirs(violations_dir, exist_ok=True)
 
     audit_report = {
+        # Kept for API compatibility; this means the selected automated checks passed,
+        # not that the repository is secure or legally compliant.
         "is_compliant": is_compliant,
+        "automated_check_passed": is_compliant,
+        "finding_status": "NO_FINDINGS_IN_EXECUTED_CHECKS" if is_compliant else "FINDINGS_PRESENT",
+        "security_assurance": "NOT_ESTABLISHED_BY_STATIC_SCAN",
+        "is_compliant_semantics": "Legacy alias for automated_check_passed; not a security or legal compliance determination.",
         "rule_version": engine.version() if hasattr(engine, "version") else _pkg_version(),
         "scan_latency_us": detailed_res.get("scan_latency_microsec", 0),
         "files_scanned": detailed_res.get("total_files_scanned", 0),
@@ -624,7 +740,8 @@ def check(ctx, paths, fmt, severity, model, metadata, context):
         "risk_score": risk_score,
         "risk_level": risk_level,
         "total_violations": total_violations,
-        "violations": filtered_violations
+        "violations": filtered_violations,
+        "scan_coverage": scan_coverage,
     }
 
     governance_drift = _local_governance_drift()
@@ -644,7 +761,39 @@ def check(ctx, paths, fmt, severity, model, metadata, context):
         f.write(f"- **Target Path**: `{target_dir}`\n")
         f.write(f"- **Files Scanned**: {audit_report['files_scanned']} ({audit_report['lines_scanned']} lines)\n")
         f.write(f"- **Total Violations**: {total_violations}\n")
-        f.write(f"- **Verdict**: {'COMPLIANT' if is_compliant else 'NON-COMPLIANT'}\n\n")
+        f.write(f"- **Automated finding status**: {audit_report['finding_status']}\n")
+        f.write(f"- **Security assurance**: {audit_report['security_assurance']}\n\n")
+        f.write("## Scan Coverage\n\n")
+        f.write(f"- Files discovered: {scan_coverage['files_discovered']['total']}\n")
+        f.write(f"- Unique files read by at least one detector: {scan_coverage['files_scanned']['unique']}\n")
+        f.write(f"- Native code scanner: {scan_coverage['files_scanned']['native_code']} scanned, "
+            f"{scan_coverage['files_skipped']['native_code']['total']} skipped, "
+            f"{scan_coverage['files_unsupported']['native_code']['total']} unsupported by extension.\n")
+        f.write(f"- Supplemental text scan: {scan_coverage['files_scanned']['supplemental_text']} scanned; "
+            f"{scan_coverage['files_skipped']['supplemental_text']['skipped_after_consideration']} "
+            "skipped after consideration.\n")
+        f.write(f"- Native supported extensions: {', '.join(scan_coverage['file_types']['native_code_supported_extensions'])}\n")
+        f.write("- Native unsupported file types by extension: "
+            f"{json.dumps(scan_coverage['files_unsupported']['native_code']['by_extension'], sort_keys=True)}\n")
+        f.write("- Native scanned path sample: "
+            f"{json.dumps(scan_coverage['files_scanned']['native_code_path_sample'])}\n")
+        f.write("- Supplemental scanned extensions: "
+            f"{', '.join(f'{ext} ({count})' for ext, count in sorted(scan_coverage['file_types']['supplemental_text_scanned_extensions'].items()))}\n")
+        f.write("- Supplemental scanned path sample: "
+            f"{json.dumps(scan_coverage['files_scanned']['supplemental_text_path_sample'])}\n")
+        f.write("- Supplemental skipped after consideration by reason: "
+            f"{json.dumps(scan_coverage['files_skipped']['supplemental_text']['by_reason'], sort_keys=True)}\n")
+        f.write(f"- Declared rules without a static detector: {scan_coverage['declared_rules']['without_static_detector_count']} "
+            f"of {scan_coverage['declared_rules']['total']} (IDs are in the JSON report).\n")
+        f.write("- Detectors executed: "
+            + ", ".join(sorted({d['id'] for layer in scan_coverage['detectors_executed'].values() for d in layer}))
+            + "\n\n")
+        f.write("## Limitations\n\n")
+        f.write(scan_coverage["assurance"] + "\n\n")
+        f.write("Checks not run by this command:\n")
+        for item in scan_coverage["checks_not_run_by_this_command"]:
+            f.write(f"- {item}\n")
+        f.write("\n")
 
         if filtered_violations:
             f.write("## Code Violations\n\n")
@@ -677,13 +826,15 @@ def check(ctx, paths, fmt, severity, model, metadata, context):
             f.write(exec_summary + "\n\n")
 
         f.write("--- SCAN STATISTICS ---\n")
-        f.write(f"Files Scanned: {audit_report['files_scanned']}\n")
-        f.write(f"Files Ignored: 0\n")
-        f.write(f"Total Files:   {audit_report['files_scanned']}\n\n")
+        f.write(f"Files Discovered: {scan_coverage['files_discovered']['total']}\n")
+        f.write(f"Native Files Scanned: {scan_coverage['files_scanned']['native_code']}\n")
+        f.write(f"Native Files Skipped: {scan_coverage['files_skipped']['native_code']['total']}\n")
+        f.write(f"Native Unsupported: {scan_coverage['files_unsupported']['native_code']['total']}\n")
+        f.write(f"Supplemental Text Files Scanned: {scan_coverage['files_scanned']['supplemental_text']}\n\n")
 
         f.write("--- VIOLATION SUMMARY ---\n")
         f.write(f"Total Findings: {total_violations}\n")
-        f.write(f"Breakdown:      {total_violations} Blocker/Error, 0 Warning, 0 Info, 0 Suppressed\n\n")
+        f.write(f"Findings after severity threshold: {total_violations}\n\n")
         f.write("-" * 80 + "\n\n")
 
         if filtered_violations:
@@ -750,11 +901,21 @@ def check(ctx, paths, fmt, severity, model, metadata, context):
         click.secho("SUMMARY OF AUDIT CHECKS:", bold=True)
         click.echo("----------------------------------------------------------------------")
         click.secho("  No violations found by Anchor's automated checks.", fg="green")
-        click.secho("  No prompt injection, secret leaks, or transparency violations found.", fg="green")
+        click.echo("  This result does not establish that the repository has no vulnerabilities.")
         click.echo("")
 
+    click.echo(f"  Files discovered: {scan_coverage['files_discovered']['total']}")
+    click.echo(f"  Unique files scanned: {scan_coverage['files_scanned']['unique']}")
+    click.echo(f"  Native code scan: {scan_coverage['files_scanned']['native_code']} scanned, "
+               f"{scan_coverage['files_skipped']['native_code']['total']} skipped, "
+               f"{scan_coverage['files_unsupported']['native_code']['total']} unsupported by extension")
+    click.echo(f"  Supplemental text scan: {scan_coverage['files_scanned']['supplemental_text']} files")
+    click.echo(f"  Declared rules without static detectors: "
+               f"{scan_coverage['declared_rules']['without_static_detector_count']}/"
+               f"{scan_coverage['declared_rules']['total']}")
+
     click.echo("=" * 70)
-    verdict_str = "NO VIOLATIONS FOUND (automated checks only)." if is_compliant else "VIOLATIONS FOUND - see findings above."
+    verdict_str = "NO FINDINGS IN EXECUTED CHECKS (not a security assurance)." if is_compliant else "FINDINGS PRESENT - see findings above."
     click.secho(f"VERDICT: {verdict_str}", fg="green" if is_compliant else "red", bold=True)
     click.echo("Detailed violation logs written to .anchor/reports/ and .anchor/violations/")
     

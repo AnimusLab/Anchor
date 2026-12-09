@@ -15,6 +15,22 @@ anchor check .                    # exit code 1 when a violation is found
 anchor check . --format json --severity blocker
 ```
 
+Initialization currently copies all bundled governance packs into `.anchor/`; `anchor init --all`
+is an explicit request for that all-packs behavior, but it does not change the result from the
+current default. The `--domains`, `--frameworks`, and `--regulators` selectors are not implemented
+and produce a warning; they do not narrow the copied pack set.
+
+`anchor init --hook` installs the optional Git pre-commit hook. Re-running it is safe; an existing
+custom hook is saved once as `.git/hooks/pre-commit.bak`. If that backup already exists, Anchor
+refuses to overwrite it. `anchor hook uninstall` removes Anchor's hook and restores the saved
+custom hook, or removes the Anchor hook when there is no backup.
+
+Audit reports separate native code scanning from supplemental text-pattern checks. The native
+scanner currently accepts source/config extensions reported in `scan_coverage`; Markdown and
+other text formats may receive only the listed supplemental regex checks. A no-findings result
+means no executed detector matched at the selected severity, not that the repository is secure or
+compliant.
+
 The static scanner has a small set of real detectors (see `docs/IMPLEMENTATION_STATUS.md`). Most rules in
 `.anchor/` are policy text and do not fire yet.
 

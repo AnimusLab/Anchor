@@ -99,8 +99,11 @@ def _record(func: Callable[..., Any], domain: str, payload_str: str, output: Any
             rule_hits=hits, decision=decision,
         ))
     except Exception as exc:
-        if os.environ.get("ANCHOR_DAC_STRICT", "").strip().lower() in {"1", "true", "yes"}:
-            raise
+        if dac.audit_mode() == "required" or os.environ.get("ANCHOR_DAC_STRICT", "").strip().lower() in {"1", "true", "yes"}:
+            raise RuntimeError(
+                "Decision Audit Chain write failed while ANCHOR_DAC_MODE=required; "
+                f"refusing to continue unaudited: {exc}"
+            ) from exc
         logger.warning("Decision Audit Chain write failed: %s", exc)
 
 

@@ -2,6 +2,22 @@
 
 All notable changes to Anchor are documented here.
 
+## [6.1.3] - 2026-12-09
+
+### Added
+
+- DAC Hub ingest payload generation and explicit DAC audit modes.
+- Scan coverage reporting separates native source scanning from supplemental text-pattern checks, reports discovered/scanned/skipped/unsupported files, lists applicable detectors, and identifies declared rules without static detectors.
+- `anchor hook uninstall` removes Anchor's pre-commit hook and restores a saved custom hook.
+- Regression coverage for initialization prompts, `--all` semantics, hook installation/reinstallation/backup collisions/restoration, and report coverage.
+
+### Changed
+
+- `anchor init` no longer prints consent prompts twice. `--all` explicitly selects all bundled packs; selective pack options warn that filtering is not implemented.
+- Git hook installation is idempotent and refuses to overwrite an existing backup or replace an unmanaged hook during uninstall.
+- Clean scan output now says "NO FINDINGS IN EXECUTED CHECKS" and explicitly disclaims security assurance or compliance certification.
+- Native scanner inventory no longer confuses `.github` paths with `.git` exclusions.
+
 ## [6.1.2] - 2026-12-08
 
 ### Added

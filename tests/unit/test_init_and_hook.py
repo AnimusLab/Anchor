@@ -8,6 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 import anchor
+import anchor.cli as cli_mod
 from anchor.cli import cli
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
@@ -56,6 +57,32 @@ def test_gitignore_flag_adds_cache_too_and_is_idempotent(repo):
     assert lines.count(".anchor/keys/ed25519_private.pem") == 1
 
 
+def test_init_prompts_for_gitignore_and_hook_only_once(repo, monkeypatch):
+    monkeypatch.setattr("anchor.cli._stdin_is_interactive", lambda: True)
+    result = CliRunner().invoke(cli, ["init"], input="n\nn\nn\n")
+    assert result.exit_code == 0, result.output
+    assert result.output.count("Add `.anchor/cache/` to `.gitignore`?") == 1
+    assert result.output.count("Install Git pre-commit hook?") == 1
+
+
+def test_all_flag_explicitly_uses_every_bundled_pack(repo):
+    out = _init("--all")
+    package_governance = Path(anchor.__file__).resolve().parent / "governance"
+    expected = {p.relative_to(package_governance) for p in package_governance.rglob("*.anchor")}
+    copied = {p.relative_to(repo / ".anchor") for p in (repo / ".anchor").rglob("*.anchor")}
+    assert expected <= copied
+    assert "All bundled governance packs selected" in out
+    assert "Selective governance-pack loading is not implemented" not in out
+
+
+def test_selective_pack_options_warn_but_preserve_all_pack_behavior(repo):
+    out = _init("--domains", "security")
+    package_governance = Path(anchor.__file__).resolve().parent / "governance"
+    assert "Selective governance-pack loading is not implemented" in out
+    assert (repo / ".anchor" / "government" / "EU_AI_Act.anchor").exists()
+    assert (repo / ".anchor" / "domains" / "security.anchor").exists()
+
+
 def test_existing_gitignore_without_trailing_newline_is_preserved(repo):
     (repo / ".gitignore").write_text("node_modules")
     _init()
@@ -73,8 +100,83 @@ def test_outside_a_git_repo_gitignore_is_not_created(tmp_path, monkeypatch):
 def test_hook_uses_the_installing_interpreter(repo):
     _init("--hook")
     hook = (repo / ".git/hooks/pre-commit").read_text()
-    assert sys.executable in hook
+    assert Path(sys.executable).resolve().as_posix() in hook
     assert os.access(repo / ".git/hooks/pre-commit", os.X_OK)
+
+
+def test_hook_install_without_existing_hook_creates_managed_hook(repo):
+    hooks = repo / ".git/hooks"
+    (hooks / "pre-commit").unlink(missing_ok=True)
+    _init("--hook")
+    installed = (hooks / "pre-commit").read_text()
+    assert "# anchor-managed-pre-commit:v1" in installed
+    assert not (hooks / "pre-commit.bak").exists()
+
+
+def test_repeated_hook_install_preserves_original_backup(repo):
+    hooks = repo / ".git/hooks"
+    hooks.mkdir(exist_ok=True)
+    custom = "#!/bin/sh\necho original\n"
+    (hooks / "pre-commit").write_text(custom)
+    _init("--hook")
+    installed = (hooks / "pre-commit").read_text()
+    _init("--hook")
+    assert (hooks / "pre-commit.bak").read_text() == custom
+    assert (hooks / "pre-commit").read_text() == installed
+
+
+def test_existing_backup_blocks_custom_hook_replacement(repo):
+    hooks = repo / ".git/hooks"
+    hooks.mkdir(exist_ok=True)
+    (hooks / "pre-commit").write_text("#!/bin/sh\necho custom\n")
+    (hooks / "pre-commit.bak").write_text("#!/bin/sh\necho saved-backup\n")
+    result = CliRunner().invoke(cli, ["init", "--no-prompt", "--hook"])
+    assert result.exit_code != 0
+    assert "Refusing to overwrite existing backup" in result.output
+    assert "echo custom" in (hooks / "pre-commit").read_text()
+    assert "echo saved-backup" in (hooks / "pre-commit.bak").read_text()
+
+
+def test_hook_uninstall_restores_custom_hook(repo):
+    hooks = repo / ".git/hooks"
+    hooks.mkdir(exist_ok=True)
+    custom = "#!/bin/sh\necho custom\n"
+    (hooks / "pre-commit").write_text(custom)
+    _init("--hook")
+    result = CliRunner().invoke(cli, ["hook", "uninstall"])
+    assert result.exit_code == 0, result.output
+    assert (hooks / "pre-commit").read_text() == custom
+    assert not (hooks / "pre-commit.bak").exists()
+
+
+def test_hook_uninstall_removes_anchor_hook_without_backup(repo):
+    hooks = repo / ".git/hooks"
+    _init("--hook")
+    result = CliRunner().invoke(cli, ["hook", "uninstall"])
+    assert result.exit_code == 0, result.output
+    assert not (hooks / "pre-commit").exists()
+
+
+def test_hook_uninstall_refuses_to_remove_unmanaged_hook(repo):
+    hooks = repo / ".git/hooks"
+    hooks.mkdir(exist_ok=True)
+    custom = "#!/bin/sh\necho custom\n"
+    (hooks / "pre-commit").write_text(custom)
+    result = CliRunner().invoke(cli, ["hook", "uninstall"])
+    assert result.exit_code != 0
+    assert (hooks / "pre-commit").read_text() == custom
+
+
+def test_hook_install_skips_outside_git_repository(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(cli, ["init", "--no-prompt", "--hook"])
+    assert result.exit_code == 0, result.output
+    assert "not inside a Git repository" in result.output
+
+
+def test_hook_shell_path_quoting_is_portable():
+    assert cli_mod._quote_hook_executable(r"C:\Program Files\Python\python.exe", windows=True) == "'C:/Program Files/Python/python.exe'"
+    assert cli_mod._quote_hook_executable("/opt/Python 3/bin/python", windows=False) == "'/opt/Python 3/bin/python'"
 
 
 def test_hook_blocks_bad_staged_file_of_any_language(repo):

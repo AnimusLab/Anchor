@@ -25,7 +25,7 @@ def test_violations_exit_nonzero(monkeypatch, isolated_fs):
         Path("bad.py").write_text(BAD)
         r = runner.invoke(cli_mod.cli, ["check", "."])
         assert r.exit_code == 1, r.output
-        assert "VIOLATIONS FOUND" in r.output
+        assert "FINDINGS PRESENT" in r.output
 
 
 def test_clean_tree_exits_zero(monkeypatch, isolated_fs):
@@ -51,6 +51,35 @@ def test_format_json_is_pure_json_and_exit_code_tracks_findings(monkeypatch, iso
         Path("ok.py").write_text("x = 1\n")
         r = runner.invoke(cli_mod.cli, ["check", "--format", "json", "."])
         assert r.exit_code == 0 and json.loads(r.output)["is_compliant"] is True
+
+
+def test_report_distinguishes_native_code_from_supplemental_text_coverage(monkeypatch, isolated_fs):
+    _verified(monkeypatch)
+    runner = CliRunner()
+    with isolated_fs():
+        Path("main.py").write_text("value = 1\n")
+        Path("README.md").write_text("Project notes.\n")
+        Path("pyproject.toml").write_text("[project]\nname = 'sample'\n")
+        Path("notes.unknown").write_text("Plain text notes.\n")
+        Path(".github").mkdir()
+        Path(".github/workflow.py").write_text("value = 2\n")
+        result = runner.invoke(cli_mod.cli, ["check", "--format", "json", "."])
+        assert result.exit_code == 0, result.output
+        report = json.loads(result.output)
+        coverage = report["scan_coverage"]
+        assert coverage["files_scanned"]["native_code"] == 2
+        assert coverage["files_scanned"]["supplemental_text"] >= 5
+        assert coverage["files_unsupported"]["native_code"]["by_extension"][".md"] == 1
+        assert coverage["files_unsupported"]["native_code"]["by_extension"][".toml"] == 1
+        assert coverage["file_types"]["supplemental_text_scanned_extensions"][".md"] == 1
+        assert coverage["file_types"]["supplemental_text_scanned_extensions"][".toml"] == 1
+        assert ".github/workflow.py" in coverage["files_scanned"]["native_code_path_sample"]["paths"]
+        supplemental_ids = {item["id"] for item in coverage["detectors_executed"]["supplemental_text"]}
+        assert "SEC-023" in supplemental_ids
+        assert "SEC-025" not in supplemental_ids
+        assert report["finding_status"] == "NO_FINDINGS_IN_EXECUTED_CHECKS"
+        assert report["security_assurance"] == "NOT_ESTABLISHED_BY_STATIC_SCAN"
+        assert coverage["declared_rules"]["without_static_detector_count"] > 0
 
 
 def test_format_markdown_emits_report(monkeypatch, isolated_fs):

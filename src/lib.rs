@@ -11,6 +11,7 @@ use ledger::{DacJournalEntry, PersistentLedgerQueue};
 use scanner::{
     generate_ed25519_keypair, sign_dac_block_ed25519, sign_dac_chain_hash,
     verify_dac_block_ed25519, verify_dac_chain_hash, DirectoryScanner, RuleLoader,
+    walker::SUPPORTED_EXTENSIONS,
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
@@ -233,11 +234,26 @@ impl AnchorEngine {
         let start = Instant::now();
         let path = Path::new(dir_path);
 
-        let files = DirectoryScanner::collect_files(path);
+        let inventory = DirectoryScanner::inventory(path);
+        let files = inventory.candidates;
         let scan_results = DirectoryScanner::scan_parallel_with_regex(&files, &self.regex_set);
 
         let total_files = scan_results.len();
         let total_lines: usize = scan_results.iter().map(|r| r.line_count).sum();
+        let scanned_file_paths = PyList::empty(py);
+        for result in &scan_results {
+            scanned_file_paths.append(&result.file_path)?;
+        }
+        let unsupported_files = PyDict::new(py);
+        for (extension, count) in &inventory.unsupported_by_extension {
+            unsupported_files.set_item(extension, count)?;
+        }
+        let supported_extensions = PyList::empty(py);
+        for extension in SUPPORTED_EXTENSIONS {
+            supported_extensions.append(extension)?;
+        }
+        let unsupported_file_count: usize = inventory.unsupported_by_extension.values().sum();
+        let skipped_file_count = inventory.excluded_files + files.len().saturating_sub(total_files);
 
         let violations_list = PyList::empty(py);
         let mut total_violations_count = 0;
@@ -277,7 +293,14 @@ impl AnchorEngine {
 
         let latency_us = start.elapsed().as_micros();
         let response_dict = PyDict::new(py);
+        response_dict.set_item("total_files_discovered", inventory.discovered_files)?;
         response_dict.set_item("total_files_scanned", total_files)?;
+        response_dict.set_item("total_files_skipped", skipped_file_count)?;
+        response_dict.set_item("total_files_unsupported", unsupported_file_count)?;
+        response_dict.set_item("unsupported_files_by_extension", unsupported_files)?;
+        response_dict.set_item("native_supported_extensions", supported_extensions)?;
+        response_dict.set_item("scanned_file_paths", scanned_file_paths)?;
+        response_dict.set_item("filesystem_walk_errors", inventory.walk_errors)?;
         response_dict.set_item("total_lines_scanned", total_lines)?;
         response_dict.set_item("scan_latency_microsec", latency_us)?;
         response_dict.set_item("total_violations", total_violations_count)?;

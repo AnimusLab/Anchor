@@ -1,0 +1,138 @@
+"""Build honest, per-detector scan coverage for CLI reports."""
+
+from __future__ import annotations
+
+import os
+from collections import Counter
+from pathlib import Path
+from typing import Any, Dict, Iterable
+
+
+def _all_file_extensions(root: str) -> Dict[str, int]:
+    counts: Counter[str] = Counter()
+    root_path = Path(root)
+    if root_path.is_file():
+        paths = [root_path]
+        for path in paths:
+            counts[path.suffix.lower() or "(no extension)"] += 1
+        return dict(sorted(counts.items()))
+    for _directory, _subdirectories, filenames in os.walk(root, followlinks=False):
+        for filename in filenames:
+            suffix = Path(filename).suffix.lower() or "(no extension)"
+            counts[suffix] += 1
+    return dict(sorted(counts.items()))
+
+
+def _detectors(engine: Any) -> list[dict[str, str]]:
+    if not hasattr(engine, "code_rules"):
+        return []
+    try:
+        rules = engine.code_rules()
+    except Exception:
+        return []
+    unique = {}
+    for rule in rules:
+        key = (str(rule.get("id", "UNKNOWN")), str(rule.get("name", "Unknown detector")))
+        unique[key] = {"id": key[0], "name": key[1], "layer": "native_code"}
+    return [unique[key] for key in sorted(unique)]
+
+
+def _relative_path_sample(paths: Iterable[str], root: str, limit: int = 200) -> dict:
+    normalized = []
+    root_path = Path(root).resolve()
+    for path in sorted(set(paths)):
+        try:
+            normalized.append(Path(path).resolve().relative_to(root_path).as_posix())
+        except (OSError, ValueError):
+            normalized.append(Path(path).name)
+    return {"paths": normalized[:limit], "truncated": len(normalized) > limit}
+
+
+def build_scan_coverage(
+    target_dir: str,
+    native_result: dict,
+    supplemental: dict,
+    engine: Any,
+    declared_rule_ids: Iterable[str],
+) -> dict:
+    """Summarize exactly what each scan layer read; do not imply broader assurance."""
+    native_paths = set(native_result.get("scanned_file_paths", []))
+    supplemental_paths = set(supplemental.get("scanned_file_paths", []))
+    native_detectors = _detectors(engine) if native_paths else []
+
+    from anchor.scanner.supplemental import RULES
+
+    supplemental_detectors = [
+        {
+            "id": rule.rule_id,
+            "name": rule.name,
+            "layer": "supplemental_text",
+            "extensions": sorted(rule.extensions) if rule.extensions else ["all readable text"],
+        }
+        for rule in RULES
+        if rule.rule_id in {detector["id"] for detector in supplemental.get("detectors", [])}
+    ]
+    active_rule_ids = {detector["id"] for detector in native_detectors}
+    active_rule_ids.update(rule.rule_id for rule in RULES)
+    undeclared = sorted(set(declared_rule_ids) - active_rule_ids)
+    native_unsupported_by_extension = dict(native_result.get("unsupported_files_by_extension", {}))
+    native_unsupported = sum(native_unsupported_by_extension.values())
+    files_discovered = int(native_result.get("total_files_discovered", 0))
+    files_unique_scanned = len(native_paths | supplemental_paths)
+
+    return {
+        "files_discovered": {
+            "total": files_discovered,
+            "by_extension": _all_file_extensions(target_dir),
+            "definition": "Regular files encountered by the native directory walk, including files in excluded directories.",
+        },
+        "files_scanned": {
+            "unique": files_unique_scanned,
+            "native_code": len(native_paths),
+            "supplemental_text": len(supplemental_paths),
+            "native_code_path_sample": _relative_path_sample(native_paths, target_dir),
+            "supplemental_text_path_sample": _relative_path_sample(supplemental_paths, target_dir),
+        },
+        "files_skipped": {
+            "native_code": {
+                "total": int(native_result.get("total_files_skipped", 0)),
+                "meaning": "Files excluded by native path rules plus supported candidates that could not be opened, mapped, or decoded as UTF-8.",
+                "filesystem_walk_errors": int(native_result.get("filesystem_walk_errors", 0)),
+            },
+            "supplemental_text": {
+                "considered": int(supplemental.get("files_considered", 0)),
+                "scanned": len(supplemental_paths),
+                "skipped_after_consideration": max(0, int(supplemental.get("files_considered", 0)) - len(supplemental_paths)),
+                "by_reason": supplemental.get("files_skipped_by_reason", {}),
+                "not_yielded_by_text_iterator": max(0, files_discovered - int(supplemental.get("files_considered", 0))),
+            },
+        },
+        "files_unsupported": {
+            "native_code": {
+                "total": native_unsupported,
+                "by_extension": native_unsupported_by_extension,
+                "meaning": "File extensions not accepted by the native code/configuration scanner. Some may still receive generic supplemental text-pattern checks.",
+            },
+        },
+        "file_types": {
+            "native_code_supported_extensions": sorted(native_result.get("native_supported_extensions", [])),
+            "supplemental_text_scanned_extensions": supplemental.get("scanned_extensions", {}),
+            "supplemental_text_rule_scope": "Generic text patterns run on readable text; Python- and JavaScript-family rules have narrower extension lists.",
+        },
+        "detectors_executed": {
+            "native_code": native_detectors,
+            "supplemental_text": supplemental_detectors,
+        },
+        "declared_rules": {
+            "total": len(set(declared_rule_ids)),
+            "without_static_detector_count": len(undeclared),
+            "without_static_detector_ids": undeclared,
+        },
+        "checks_not_run_by_this_command": [
+            "Runtime @guard/@enforce checks on live application calls.",
+            "Model-weight checks unless --model is supplied.",
+            "Threat-model-driven enforcement; --context parsing is informational only.",
+            "Architectural and semantic security review beyond the listed pattern detectors.",
+        ],
+        "assurance": "NO_FINDINGS_IN_EXECUTED_CHECKS is not proof that the repository has no vulnerabilities, and is not a compliance certification.",
+    }

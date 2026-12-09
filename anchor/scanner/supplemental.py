@@ -90,7 +90,11 @@ _SKIP_NAMES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock"
 MAX_LINE_LENGTH = 2000  # minified bundles: not worth regex-scanning
 
 
-def scan_supplemental(target: str, engine_violations: Iterable[dict] = ()) -> List[dict]:
+def scan_supplemental(
+    target: str,
+    engine_violations: Iterable[dict] = (),
+    coverage: Optional[dict] = None,
+) -> List[dict]:
     """Run the supplemental rules over ``target`` (a file or directory)."""
     engine_rules: Dict[Tuple[str, int], Set[str]] = {}
     for v in engine_violations:
@@ -100,17 +104,25 @@ def scan_supplemental(target: str, engine_violations: Iterable[dict] = ()) -> Li
         )
 
     findings: List[dict] = []
+    scanned_paths: List[str] = []
+    skipped_paths: Dict[str, List[str]] = {}
+    considered = 0
     for full, _rel in iter_text_files(target):
+        considered += 1
         name = os.path.basename(full)
         if name in _SKIP_NAMES or name.endswith(_SKIP_SUFFIXES):
+            skipped_paths.setdefault("excluded_name_or_suffix", []).append(full)
             continue
         ext = os.path.splitext(name)[1].lower()
         rules = [r for r in RULES if r.extensions is None or ext in r.extensions]
         if not rules:
+            skipped_paths.setdefault("no_matching_detector", []).append(full)
             continue
         text = read_text(full)
         if not text:
+            skipped_paths.setdefault("unreadable_or_binary", []).append(full)
             continue
+        scanned_paths.append(full)
         real = os.path.realpath(full)
         for line_no, line in enumerate(text.splitlines(), start=1):
             if len(line) > MAX_LINE_LENGTH:
@@ -129,4 +141,29 @@ def scan_supplemental(target: str, engine_violations: Iterable[dict] = ()) -> Li
                         "statutory_references": rule.statutes,
                         "severity": rule.severity,
                     })
+    if coverage is not None:
+        extension_counts: Dict[str, int] = {}
+        for path in scanned_paths:
+            extension = os.path.splitext(path)[1].lower() or "(no extension)"
+            extension_counts[extension] = extension_counts.get(extension, 0) + 1
+        executed_detectors = [
+            {
+                "id": rule.rule_id,
+                "name": rule.name,
+                "extensions": sorted(rule.extensions) if rule.extensions else ["all readable text"],
+            }
+            for rule in RULES
+            if scanned_paths and (
+                rule.extensions is None
+                or any(extension in extension_counts for extension in rule.extensions)
+            )
+        ]
+        coverage.update({
+            "files_considered": considered,
+            "files_scanned": len(scanned_paths),
+            "scanned_file_paths": scanned_paths,
+            "files_skipped_by_reason": {reason: len(paths) for reason, paths in skipped_paths.items()},
+            "scanned_extensions": extension_counts,
+            "detectors": executed_detectors,
+        })
     return findings

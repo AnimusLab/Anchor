@@ -13,6 +13,7 @@ instead.
 import socket
 import ssl  # noqa: F401  - ssl subclasses socket.socket, must import first
 import asyncio
+import json
 
 import pytest
 
@@ -251,14 +252,23 @@ def test_enabled_does_attempt_a_call(monkeypatch):
     monkeypatch.setattr(telemetry_mod.httpx, "Client", FakeClient)
 
     client = SpokeTelemetryClient(hub_url="https://example.invalid")
+    signed_payloads = []
+    monkeypatch.setattr(
+        client,
+        "sign_payload",
+        lambda raw_bytes: signed_payloads.append(raw_bytes) or "test-signature",
+    )
     result = client.dispatch_state_event(**_payload_kwargs())
 
     assert result is not None
     assert len(calls) == 1
-    url, body, _ = calls[0]
+    url, body, headers = calls[0]
     assert url == "https://example.invalid/api/v1/telemetry/event"
     # Body is the documented field set only: no source code, no absolute paths.
     assert b"execute_trade" not in body
+    assert signed_payloads == [body]
+    assert headers["X-Anchor-Signature"] == "test-signature"
+    assert json.loads(body)["timestamp"].endswith("Z")
 
 
 def test_spy_fixture_is_not_vacuous(monkeypatch):

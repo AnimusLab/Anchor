@@ -25,21 +25,92 @@ import secrets
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
-try:  # POSIX cross-process lock; absent on Windows (thread lock still applies)
+try:  # POSIX cross-process lock; absent on Windows
     import fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore
+
+try:  # Windows cross-process lock
+    import msvcrt
+except ImportError:  # pragma: no cover
+    msvcrt = None  # type: ignore
 
 logger = logging.getLogger("anchor.ledger.dac")
 
 GENESIS_HASH = "0" * 64
 SCHEMA = "anchor-dac/1"
 _UNSIGNED_FIELDS = ("chain_hash", "signature")
+
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in _TRUE_VALUES
+
+
+def audit_mode() -> str:
+    """Effective DAC mode: ``optional`` (default), ``required`` or ``durable``.
+
+    ``ANCHOR_DAC_MODE`` selects the mode; the legacy ``ANCHOR_DAC_STRICT`` /
+    ``ANCHOR_DAC_REQUIRED`` flags and ``ANCHOR_DAC_DURABLE`` are still honoured.
+    """
+    mode = os.environ.get("ANCHOR_DAC_MODE", "").strip().lower()
+    if mode in {"optional", "required", "durable"}:
+        return mode
+    if _env_flag("ANCHOR_DAC_REQUIRED") or _env_flag("ANCHOR_DAC_STRICT"):
+        return "required"
+    if _env_flag("ANCHOR_DAC_DURABLE"):
+        return "durable"
+    return "optional"
+
+
+@contextmanager
+def _cross_process_lock(path: Path, timeout: float = 30.0) -> Iterator[None]:
+    """Serialise appends across processes on POSIX and Windows.
+
+    The lock lives in a sidecar ``*.lock`` file so it does not interact with the
+    ledger's own byte layout. On platforms with neither primitive the thread
+    lock in :class:`DecisionAuditChain` still serialises callers in this process.
+    """
+    lock_path = path.with_name(path.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_path, "a+b")
+    try:
+        if fcntl is not None:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+        elif msvcrt is not None:
+            if fh.seek(0, os.SEEK_END) == 0:
+                fh.write(b"\0")
+                fh.flush()
+            deadline = time.monotonic() + timeout
+            while True:
+                fh.seek(0)
+                try:
+                    # LK_LOCK retries for ~10s; loop until our own deadline.
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"timed out acquiring DAC lock: {lock_path}")
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:  # pragma: no cover - no supported platform lacks both
+            yield
+    finally:
+        fh.close()
 
 
 def sha256_hex(data: Union[bytes, str]) -> str:
@@ -84,6 +155,22 @@ class AuditEntry:
 
     def compute_hash(self) -> str:
         return sha256_hex(_canonical(self.body()))
+
+    def canonical_body(self) -> str:
+        """Return the exact string hashed into ``chain_hash`` for Hub verification."""
+        return _canonical(self.body()).decode("utf-8")
+
+    def ingest_payload(self, project: str, entity_type: str = "AI_AGENT") -> Dict[str, Any]:
+        """Build the Hub ingest request body after this entry has been appended."""
+        if not self.chain_hash:
+            raise ValueError("entry has not been appended to a chain yet")
+        return {
+            "project": project,
+            "entity_type": entity_type,
+            "canonical_body": self.canonical_body(),
+            "chain_hash": self.chain_hash,
+            "signature": self.signature,
+        }
 
     # -- jurisdiction renderers (provisional mappings, see module docstring) -------------
     def adverse_action_reasons(self, max_reasons: int = 4) -> List[Dict[str, Any]]:
@@ -195,11 +282,17 @@ def _gitignore(key_path: Path) -> None:
 
 
 class DecisionAuditChain:
-    def __init__(self, path: Union[str, Path], key: Optional[bytes] = None, durable: bool = False):
+    def __init__(self, path: Union[str, Path], key: Optional[bytes] = None,
+                 durable: Optional[bool] = None):
         self.path = Path(path)
         self._key = key
-        self._durable = durable
+        self.mode = audit_mode()
+        self._durable = (self.mode == "durable") if durable is None else durable
         self._lock = threading.Lock()
+
+    @property
+    def required(self) -> bool:
+        return self.mode == "required"
 
     @property
     def key(self) -> bytes:
@@ -227,10 +320,8 @@ class DecisionAuditChain:
     def append(self, entry: AuditEntry) -> AuditEntry:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         key = self.key
-        with self._lock, open(self.path, "a+b") as fh:
-            if fcntl:
-                fcntl.flock(fh, fcntl.LOCK_EX)
-            try:
+        with self._lock, _cross_process_lock(self.path):
+            with open(self.path, "a+b") as fh:
                 entry.prev_hash = self._last_chain_hash(fh)
                 entry.chain_hash = entry.compute_hash()
                 entry.signature = _sign(key, entry.chain_hash)
@@ -239,9 +330,6 @@ class DecisionAuditChain:
                 fh.flush()
                 if self._durable:
                     os.fsync(fh.fileno())
-            finally:
-                if fcntl:
-                    fcntl.flock(fh, fcntl.LOCK_UN)
         return entry
 
     def entries(self) -> List[AuditEntry]:
@@ -302,7 +390,11 @@ def default_chain() -> Optional[DecisionAuditChain]:
     else:
         return None
     with _chains_lock:
-        return _chains.setdefault(str(path), DecisionAuditChain(path))
+        chain = _chains.get(str(path))
+        if chain is None or chain.mode != audit_mode():
+            chain = DecisionAuditChain(path)
+            _chains[str(path)] = chain
+        return chain
 
 
 def git_commit(ttl: float = 30.0) -> Optional[str]:

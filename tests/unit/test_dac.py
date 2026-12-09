@@ -168,3 +168,13 @@ def test_enforce_structured_records_the_decision(dac_env):
     (entry,) = dac_env.entries()
     assert entry.decision == {"reason_code": "DTI_HIGH", "feature_attribution": {"dti": -0.4}}
     assert entry.adverse_action_reasons()[0]["factor"] == "dti"
+
+
+def test_ingest_payload_lets_a_hub_verify_the_hash_without_reserializing(chain):
+    entry = chain.append(_entry(0, decision={"reason_code": "X", "feature_attribution": {"dti": 1.0, "u": -0.5}}))
+    payload = entry.ingest_payload("proj")
+    assert dac.sha256_hex(payload["canonical_body"]) == payload["chain_hash"] == entry.chain_hash
+    assert json.loads(payload["canonical_body"])["prev_hash"] == dac.GENESIS_HASH
+    assert '"dti":1.0' in payload["canonical_body"]
+    with pytest.raises(ValueError):
+        _entry(1).ingest_payload("proj")

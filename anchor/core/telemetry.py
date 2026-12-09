@@ -7,6 +7,7 @@ import logging
 import hashlib
 import urllib.request
 import urllib.error
+from datetime import datetime, timezone
 
 try:
     import httpx
@@ -151,6 +152,7 @@ class SpokeTelemetryClient:
             return None
         payload = {
             "event_id": event_id or f"evt_{uuid.uuid4().hex[:12]}",
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
             "silo_id": silo_id or "animuslab-hq",
             "project_name": project_name or "Enterprise AI Node",
             "identity_fingerprint": self.identity_fingerprint,

@@ -88,7 +88,7 @@ jobs:
           anchor check clean < /dev/null
 
           # Tree with findings -> exit 1, and --format json is pure JSON.
-          printf 'import os\ndef f(u):\n    eval(u)\n    os.system("rm -rf " + u)\n' > bad/bad.py
+          cp "$GITHUB_WORKSPACE/tests/fixtures/anchor_check_bad.py" bad/bad.py
           set +e
           anchor check bad < /dev/null > /dev/null
           rc=$?

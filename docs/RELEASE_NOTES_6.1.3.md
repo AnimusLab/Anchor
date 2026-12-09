@@ -20,6 +20,7 @@ Anchor 6.1.3 adds DAC Hub-ingest payload support and explicit audit modes, harde
 - `anchor init --all` explicitly selects all bundled governance packs. This matches the current all-packs default; selective `--domains`, `--frameworks`, and `--regulators` loading remains unimplemented and now warns instead of silently implying it worked.
 - Git hook installation is idempotent, preserves an existing custom hook once in `pre-commit.bak`, refuses to overwrite an existing backup, and provides `anchor hook uninstall` to restore the saved hook or remove Anchor's hook.
 - Scan reports list discovered, native-scanned, supplemental-text-scanned, skipped, and native-unsupported files; detector IDs and file types are included. `.github` is no longer treated as `.git`.
+- Regex declarations in `.anchor` files are treated as policy metadata rather than executable source, with suppressed matches disclosed in report coverage.
 - Human and Markdown scan output uses `NO FINDINGS IN EXECUTED CHECKS` and says that the scan does not establish security assurance or compliance.
 
 ## Coverage and limitations
@@ -28,7 +29,7 @@ The native scanner supports a defined set of source and configuration extensions
 
 ## Verification
 
-- Python unit suite: 334 passed, 2 skipped.
+- Python unit suite: 335 passed, 2 skipped.
 - Rust unit tests: 1 passed.
 - Modified Rust walker passes `rustfmt --check`.
 - ANNS validation: 67 files discovered; 8 native-scanned; 45 native-skipped; 14 unsupported by native extension; 18 supplemental-text-scanned; no findings in executed checks.

@@ -17,6 +17,7 @@ All notable changes to Anchor are documented here.
 - Git hook installation is idempotent and refuses to overwrite an existing backup or replace an unmanaged hook during uninstall.
 - Clean scan output now says "NO FINDINGS IN EXECUTED CHECKS" and explicitly disclaims security assurance or compliance certification.
 - Native scanner inventory no longer confuses `.github` paths with `.git` exclusions.
+- Regex declarations in `.anchor` policy files are treated as metadata, with suppressed matches disclosed in scan coverage.
 
 ## [6.1.2] - 2026-12-08
 

@@ -82,6 +82,20 @@ def test_report_distinguishes_native_code_from_supplemental_text_coverage(monkey
         assert coverage["declared_rules"]["without_static_detector_count"] > 0
 
 
+def test_detector_patterns_in_anchor_policy_are_not_reported_as_code_findings(monkeypatch, isolated_fs):
+    _verified(monkeypatch)
+    runner = CliRunner()
+    with isolated_fs():
+        Path("security.anchor").write_text(
+            "rules:\n  - id: SEC-001\n    runtime_pattern: '(?i)(ignore previous|system prompt|jailbreak)'\n"
+        )
+        result = runner.invoke(cli_mod.cli, ["check", "--format", "json", "."])
+        assert result.exit_code == 0, result.output
+        report = json.loads(result.output)
+        assert report["total_violations"] == 0
+        assert report["scan_coverage"]["findings_suppressed"]["detector_metadata_patterns"] == 1
+
+
 def test_format_markdown_emits_report(monkeypatch, isolated_fs):
     _verified(monkeypatch)
     runner = CliRunner()

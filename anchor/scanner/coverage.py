@@ -54,6 +54,7 @@ def build_scan_coverage(
     supplemental: dict,
     engine: Any,
     declared_rule_ids: Iterable[str],
+    detector_metadata_suppressed: int = 0,
 ) -> dict:
     """Summarize exactly what each scan layer read; do not imply broader assurance."""
     native_paths = set(native_result.get("scanned_file_paths", []))
@@ -127,6 +128,10 @@ def build_scan_coverage(
             "total": len(set(declared_rule_ids)),
             "without_static_detector_count": len(undeclared),
             "without_static_detector_ids": undeclared,
+        },
+        "findings_suppressed": {
+            "detector_metadata_patterns": detector_metadata_suppressed,
+            "reason": "Regex declarations in .anchor files are policy data, not executable source; signed governance integrity is verified separately.",
         },
         "checks_not_run_by_this_command": [
             "Runtime @guard/@enforce checks on live application calls.",

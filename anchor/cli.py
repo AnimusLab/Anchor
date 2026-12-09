@@ -279,7 +279,7 @@ def _collect_violations(target_dir: str, severity: str = "error", engine=None):
     Filters, in order: correctly scoped ``# anchor: ignore`` pragmas, ``.anchorignore``
     patterns, effective severity, and the ``--severity`` threshold.
     """
-    from anchor.scanner.pragmas import apply_pragmas, filter_violations
+    from anchor.scanner.pragmas import apply_pragmas, filter_detector_metadata_findings, filter_violations
     from anchor.scanner.supplemental import scan_supplemental
 
     engine = engine or AnchorEngine()
@@ -293,6 +293,7 @@ def _collect_violations(target_dir: str, severity: str = "error", engine=None):
     supplemental_coverage = {}
     supplemental_violations = scan_supplemental(target_dir, raw_violations, coverage=supplemental_coverage)
     raw_violations = raw_violations + filter_violations(supplemental_violations)
+    raw_violations, detector_metadata_suppressed = filter_detector_metadata_findings(raw_violations)
     for v in raw_violations:
         _relabel_for_language(v)
     filtered_violations = []
@@ -308,6 +309,7 @@ def _collect_violations(target_dir: str, severity: str = "error", engine=None):
     filtered_violations = [v for v in filtered_violations if _SEVERITY_RANK[v["severity"]] >= _threshold]
     detailed_res = dict(detailed_res)
     detailed_res["supplemental_coverage"] = supplemental_coverage
+    detailed_res["detector_metadata_findings_suppressed"] = detector_metadata_suppressed
     return detailed_res, filtered_violations
 
 @click.group()
@@ -714,6 +716,7 @@ def check(ctx, paths, fmt, severity, model, metadata, context):
         detailed_res.get("supplemental_coverage", {}),
         engine,
         _declared_rule_severities().keys(),
+        detailed_res.get("detector_metadata_findings_suppressed", 0),
     )
 
     dot_anchor = ".anchor"

@@ -100,7 +100,7 @@ def test_outside_a_git_repo_gitignore_is_not_created(tmp_path, monkeypatch):
 def test_hook_uses_the_installing_interpreter(repo):
     _init("--hook")
     hook = (repo / ".git/hooks/pre-commit").read_text()
-    assert Path(sys.executable).resolve().as_posix() in hook
+    assert cli_mod._quote_hook_executable(sys.executable) in hook
     assert os.access(repo / ".git/hooks/pre-commit", os.X_OK)
 
 

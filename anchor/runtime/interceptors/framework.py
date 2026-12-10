@@ -21,8 +21,9 @@ Graceful degradation: if a SDK is not installed, its patch is silently skipped.
 
 from __future__ import annotations
 
+import importlib
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 from anchor.runtime.interceptors.base import (
     AnchorViolationError, Finding, InterceptorMode,
@@ -36,6 +37,23 @@ logger = logging.getLogger("anchor.runtime.framework")
 _mode:  InterceptorMode = InterceptorMode.BLOCK
 _stats: Optional[SessionStats]  = None
 _active_patches: list[str]      = []   # list of provider names successfully patched
+
+# (owner, attribute, original) captured before each wrapt patch, so deactivate()
+# can restore the SDK instead of only clearing the "active" flag.
+_original_patches: list[tuple[Any, str, Any]] = []
+
+
+def _record_target(module_path: str, target: str) -> None:
+    """Remember an attribute about to be patched so it can be restored later."""
+    try:
+        owner: Any = importlib.import_module(module_path)
+        parts = target.split(".")
+        for part in parts[:-1]:
+            owner = getattr(owner, part)
+        attribute = parts[-1]
+        _original_patches.append((owner, attribute, getattr(owner, attribute)))
+    except Exception as exc:  # pragma: no cover - best effort, patch still applies
+        logger.debug(f"[Anchor] Could not record original for {module_path}.{target}: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -133,6 +151,8 @@ def _patch_openai() -> bool:
         import wrapt
         import openai
 
+        _record_target("openai.resources.chat.completions", "Completions.create")
+
         @wrapt.patch_function_wrapper(
             "openai.resources.chat.completions", "Completions.create"
         )
@@ -164,6 +184,8 @@ def _patch_anthropic() -> bool:
     try:
         import wrapt
         import anthropic  # noqa: F401
+
+        _record_target("anthropic.resources.messages", "Messages.create")
 
         @wrapt.patch_function_wrapper(
             "anthropic.resources.messages", "Messages.create"
@@ -202,6 +224,10 @@ def _patch_google_genai() -> bool:
         import wrapt
         import google.generativeai  # noqa: F401
 
+        _record_target(
+            "google.generativeai.generative_models", "GenerativeModel.generate_content"
+        )
+
         @wrapt.patch_function_wrapper(
             "google.generativeai.generative_models", "GenerativeModel.generate_content"
         )
@@ -238,6 +264,8 @@ def _patch_langchain() -> bool:
         import wrapt
         import langchain.schema.language_model  # noqa: F401
 
+        _record_target("langchain.schema.language_model", "BaseLanguageModel.invoke")
+
         @wrapt.patch_function_wrapper(
             "langchain.schema.language_model", "BaseLanguageModel.invoke"
         )
@@ -270,6 +298,8 @@ def _patch_ollama() -> bool:
         import wrapt
         import ollama  # noqa: F401
 
+        _record_target("ollama", "chat")
+
         @wrapt.patch_function_wrapper("ollama", "chat")
         def _ollama_chat(wrapped, instance, args, kwargs):
             messages = kwargs.get("messages", [])
@@ -298,6 +328,8 @@ def _patch_groq() -> bool:
     try:
         import wrapt
         import groq  # noqa: F401
+
+        _record_target("groq.resources.chat.completions", "Completions.create")
 
         @wrapt.patch_function_wrapper(
             "groq.resources.chat.completions", "Completions.create"
@@ -330,6 +362,8 @@ def _patch_cohere() -> bool:
         import wrapt
         import cohere  # noqa: F401
 
+        _record_target("cohere.client", "Client.chat")
+
         @wrapt.patch_function_wrapper("cohere.client", "Client.chat")
         def _cohere_chat(wrapped, instance, args, kwargs):
             message = kwargs.get("message", args[0] if args else "")
@@ -360,6 +394,8 @@ def _patch_mistral() -> bool:
         import wrapt
         import mistralai  # noqa: F401
 
+        _record_target("mistralai.client", "MistralClient.chat")
+
         @wrapt.patch_function_wrapper(
             "mistralai.client", "MistralClient.chat"
         )
@@ -385,6 +421,8 @@ def _patch_transformers() -> bool:
     try:
         import wrapt
         import transformers  # noqa: F401
+
+        _record_target("transformers.pipelines.base", "Pipeline.__call__")
 
         @wrapt.patch_function_wrapper("transformers.pipelines.base", "Pipeline.__call__")
         def _pipeline_call(wrapped, instance, args, kwargs):
@@ -450,6 +488,21 @@ def activate_framework_patches(mode: InterceptorMode,
 
     _active_patches = patched
     return patched
+
+
+def deactivate_framework_patches() -> None:
+    """Restore every SDK attribute captured by ``_record_target``."""
+    global _active_patches
+
+    while _original_patches:
+        owner, attribute, original = _original_patches.pop()
+        try:
+            setattr(owner, attribute, original)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.debug(
+                f"[Anchor] Could not restore {attribute!r}: {exc}"
+            )
+    _active_patches = []
 
 
 def get_active_patches() -> list[str]:

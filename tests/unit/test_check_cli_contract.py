@@ -82,6 +82,20 @@ def test_report_distinguishes_native_code_from_supplemental_text_coverage(monkey
         assert coverage["declared_rules"]["without_static_detector_count"] > 0
 
 
+def test_unreadable_supported_file_is_named_in_coverage(monkeypatch, isolated_fs):
+    _verified(monkeypatch)
+    runner = CliRunner()
+    with isolated_fs():
+        Path("ok.py").write_text("x = 1\n")
+        Path("latin1.py").write_bytes(b"# caf\xe9\nvalue = 1\n")  # not valid UTF-8
+        result = runner.invoke(cli_mod.cli, ["check", "--format", "json", "."])
+        assert result.exit_code == 0, result.output
+        coverage = json.loads(result.output)["scan_coverage"]
+        native_skipped = coverage["files_skipped"]["native_code"]
+        assert native_skipped["total"] >= 1
+        assert "latin1.py" in native_skipped["unreadable_path_sample"]["paths"]
+
+
 def test_detector_patterns_in_anchor_policy_are_not_reported_as_code_findings(monkeypatch, isolated_fs):
     _verified(monkeypatch)
     runner = CliRunner()

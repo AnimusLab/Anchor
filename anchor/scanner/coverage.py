@@ -98,6 +98,9 @@ def build_scan_coverage(
             "native_code": {
                 "total": int(native_result.get("total_files_skipped", 0)),
                 "meaning": "Files excluded by native path rules plus supported candidates that could not be opened, mapped, or decoded as UTF-8.",
+                "unreadable_path_sample": _relative_path_sample(
+                    native_result.get("skipped_file_paths", []), target_dir
+                ),
                 "filesystem_walk_errors": int(native_result.get("filesystem_walk_errors", 0)),
             },
             "supplemental_text": {

@@ -648,9 +648,14 @@ def _governance_status():
 @click.option("--model", "-m", help="Model weights file to validate (SafeTensors, GGUF, etc).")
 @click.option("--metadata", help="Path to training metadata JSON.")
 @click.option("--context", "-c", help="GenAI Threat Model (Markdown) to enforce.")
+@click.option(
+    "--strict-scan",
+    is_flag=True,
+    help="Exit non-zero if a supported file cannot be read or the filesystem walk reports errors.",
+)
 
 @click.pass_context
-def check(ctx, paths, fmt, severity, model, metadata, context):
+def check(ctx, paths, fmt, severity, model, metadata, context, strict_scan):
     """Universal enforcement command for code, models, and architectural drift."""
     if ctx.invoked_subcommand is not None:
         return
@@ -719,6 +724,17 @@ def check(ctx, paths, fmt, severity, model, metadata, context):
         detailed_res.get("detector_metadata_findings_suppressed", 0),
     )
 
+    native_skips = scan_coverage["files_skipped"]["native_code"]
+    strict_scan = strict_scan or os.environ.get("ANCHOR_STRICT_SCAN", "").strip().lower() in {
+        "1", "true", "on", "yes"
+    }
+    scan_gaps = []
+    if native_skips["unreadable"]:
+        scan_gaps.append(f"{native_skips['unreadable']} supported file(s) could not be opened or decoded")
+    if native_skips["filesystem_walk_errors"]:
+        scan_gaps.append(f"{native_skips['filesystem_walk_errors']} filesystem walk error(s)")
+    scan_incomplete = bool(scan_gaps)
+
     dot_anchor = ".anchor"
     reports_dir = os.path.join(dot_anchor, "reports")
     violations_dir = os.path.join(dot_anchor, "violations")
@@ -742,6 +758,8 @@ def check(ctx, paths, fmt, severity, model, metadata, context):
         "total_violations": total_violations,
         "violations": filtered_violations,
         "scan_coverage": scan_coverage,
+        "scan_incomplete": scan_incomplete,
+        "scan_incomplete_reasons": scan_gaps,
     }
 
     governance_drift = _local_governance_drift()
@@ -769,6 +787,9 @@ def check(ctx, paths, fmt, severity, model, metadata, context):
         f.write(f"- Native code scanner: {scan_coverage['files_scanned']['native_code']} scanned, "
             f"{scan_coverage['files_skipped']['native_code']['total']} skipped, "
             f"{scan_coverage['files_unsupported']['native_code']['total']} unsupported by extension.\n")
+        if scan_gaps:
+            f.write(f"- Scan incomplete: {'; '.join(scan_gaps)}. "
+                "These supported files were not inspected.\n")
         f.write(f"- Supplemental text scan: {scan_coverage['files_scanned']['supplemental_text']} scanned; "
             f"{scan_coverage['files_skipped']['supplemental_text']['skipped_after_consideration']} "
             "skipped after consideration.\n")
@@ -866,6 +887,8 @@ def check(ctx, paths, fmt, severity, model, metadata, context):
         _verified = _verified and not governance_drift
         if not _verified and os.environ.get("ANCHOR_REQUIRE_VERIFIED_GOVERNANCE", "").strip().lower() in {"1", "true", "on", "yes"}:
             sys.exit(2)
+        if strict_scan and scan_incomplete:
+            sys.exit(2)
         if not is_compliant:
             sys.exit(1)
         return
@@ -913,6 +936,9 @@ def check(ctx, paths, fmt, severity, model, metadata, context):
     click.echo(f"  Declared rules without static detectors: "
                f"{scan_coverage['declared_rules']['without_static_detector_count']}/"
                f"{scan_coverage['declared_rules']['total']}")
+    if scan_gaps:
+        click.secho(f"  [!] SCAN INCOMPLETE: {'; '.join(scan_gaps)}.", fg="yellow", bold=True)
+        click.echo("      Those supported files were not inspected; see the report's unreadable path sample.")
 
     click.echo("=" * 70)
     verdict_str = "NO FINDINGS IN EXECUTED CHECKS (not a security assurance)." if is_compliant else "FINDINGS PRESENT - see findings above."
@@ -945,6 +971,8 @@ def check(ctx, paths, fmt, severity, model, metadata, context):
     click.echo("  Automated findings only: not legal advice and not a compliance certification.")
     click.echo("=================================================================================\n")
     if not governance_verified and os.environ.get("ANCHOR_REQUIRE_VERIFIED_GOVERNANCE", "").strip().lower() in {"1", "true", "on", "yes"}:
+        sys.exit(2)
+    if strict_scan and scan_incomplete:
         sys.exit(2)
     if not is_compliant:
         sys.exit(1)

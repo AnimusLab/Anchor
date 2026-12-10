@@ -78,6 +78,9 @@ def build_scan_coverage(
     undeclared = sorted(set(declared_rule_ids) - active_rule_ids)
     native_unsupported_by_extension = dict(native_result.get("unsupported_files_by_extension", {}))
     native_unsupported = sum(native_unsupported_by_extension.values())
+    native_skipped_paths = list(native_result.get("skipped_file_paths", []))
+    native_skipped_total = int(native_result.get("total_files_skipped", 0))
+    native_unreadable = len(native_skipped_paths)
     files_discovered = int(native_result.get("total_files_discovered", 0))
     files_unique_scanned = len(native_paths | supplemental_paths)
 
@@ -96,8 +99,13 @@ def build_scan_coverage(
         },
         "files_skipped": {
             "native_code": {
-                "total": int(native_result.get("total_files_skipped", 0)),
+                "total": native_skipped_total,
+                "excluded": max(0, native_skipped_total - native_unreadable),
+                "unreadable": native_unreadable,
                 "meaning": "Files excluded by native path rules plus supported candidates that could not be opened, mapped, or decoded as UTF-8.",
+                "unreadable_path_sample": _relative_path_sample(
+                    native_result.get("skipped_file_paths", []), target_dir
+                ),
                 "filesystem_walk_errors": int(native_result.get("filesystem_walk_errors", 0)),
             },
             "supplemental_text": {

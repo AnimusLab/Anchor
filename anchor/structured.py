@@ -7,8 +7,21 @@ Two independent checks, used by ``@anchor.enforce``:
   required structure present" is answerable exactly, unlike "is this explanation good".
   Attributions naming a prohibited proxy are rejected too (ETH-001).
 * ``check_authorization(...)``: before an action runs, the call must carry a numeric amount
-  AND the authorized limit for it; an amount over the limit is rejected (AUT-002) and a
+  AND a trusted authorized limit for it; an amount over the limit is rejected (AUT-002) and a
   missing or malformed limit is rejected (AUT-001).
+
+The limit is deliberately *not* read from the same call arguments as the amount. An agent
+(or an attacker who can steer it) controls those arguments, so a limit taken from them can
+be raised to whatever the amount needs. Instead the limit comes from one of two trusted
+sources, chosen when the decorator is applied:
+
+* a literal number: ``@enforce(authorize_amount=("amount", 5_000))``; or
+* a name resolved from ``ANCHOR_AUTHORIZATION_LIMITS`` (JSON object) or
+  :func:`register_authorization_limit`: ``@enforce(authorize_amount=("amount", "payments"))``.
+
+Reading the limit from call arguments is still possible for migration by setting
+``ANCHOR_ALLOW_CALLER_SUPPLIED_LIMIT=1``; that mode logs a security warning and should not
+be used for new code.
 
 What this does NOT do: judge whether reasons are truthful, or whether a limit is the right one.
 Structured validation gates the release of a decision; it cannot undo a side effect that
@@ -16,11 +29,20 @@ already happened, so use the authorization check for side-effecting actions.
 """
 from __future__ import annotations
 
+import json
+import logging
 import math
+import os
+import warnings
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from anchor.core.proxy_terms import find_proxies
+
+logger = logging.getLogger("anchor.structured")
+
+# Programmatically registered trusted limits, keyed by the name used in the decorator.
+_AUTHORIZATION_LIMITS: Dict[str, float] = {}
 
 STRUCTURED_RULES = {
     "STR-001": "Unstructured output for a high-stakes decision",
@@ -106,12 +128,101 @@ def _locate(args: tuple, kwargs: Dict[str, Any], key: str) -> Any:
     return None
 
 
-def check_authorization(args: tuple, kwargs: Dict[str, Any], amount_key: str, limit_key: str) -> List[Finding]:
-    amount, limit = _num(_locate(args, kwargs, amount_key)), _num(_locate(args, kwargs, limit_key))
+def register_authorization_limit(name: str, value: float) -> None:
+    """Register a trusted limit that ``authorize_amount`` may reference by name.
+
+    This is the in-process equivalent of the ``ANCHOR_AUTHORIZATION_LIMITS`` JSON
+    variable. The value must be a positive, finite number; the function raises
+    ``ValueError`` otherwise so a misconfigured limit cannot silently disable the
+    check.
+    """
+    number = _num(value)
+    if number is None or number <= 0:
+        raise ValueError(f"authorization limit '{name}' must be a positive finite number")
+    _AUTHORIZATION_LIMITS[name] = number
+
+
+def reset_authorization_limits() -> None:
+    """Clear programmatically registered limits (primarily for tests)."""
+    _AUTHORIZATION_LIMITS.clear()
+
+
+def _env_authorization_limits() -> Dict[str, float]:
+    raw = os.environ.get("ANCHOR_AUTHORIZATION_LIMITS", "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        logger.warning("ANCHOR_AUTHORIZATION_LIMITS is not valid JSON; ignoring it")
+        return {}
+    if not isinstance(parsed, Mapping):
+        logger.warning("ANCHOR_AUTHORIZATION_LIMITS must be a JSON object; ignoring it")
+        return {}
+    limits: Dict[str, float] = {}
+    for name, value in parsed.items():
+        number = _num(value)
+        if number is not None and number > 0:
+            limits[str(name)] = number
+    return limits
+
+
+def _trusted_limit(spec: Any) -> Optional[float]:
+    """Resolve ``limit`` to a trusted number, never from the call arguments."""
+    if isinstance(spec, bool):
+        return None
+    if isinstance(spec, (int, float)):
+        number = _num(spec)
+        return number if number is not None and number > 0 else None
+    if not isinstance(spec, str) or not spec:
+        return None
+    return _env_authorization_limits().get(spec, _AUTHORIZATION_LIMITS.get(spec))
+
+
+def _caller_supplied_limit_allowed() -> bool:
+    return os.environ.get("ANCHOR_ALLOW_CALLER_SUPPLIED_LIMIT", "").strip().lower() in {
+        "1", "true", "on", "yes"
+    }
+
+
+def check_authorization(
+    args: tuple,
+    kwargs: Dict[str, Any],
+    amount_key: str,
+    limit: Union[str, int, float],
+) -> List[Finding]:
+    """Check a caller-supplied amount against a trusted limit.
+
+    ``limit`` is either a literal number or the name of a registered/env limit.
+    It is intentionally resolved outside ``args``/``kwargs``; see the module
+    docstring for why. ``ANCHOR_ALLOW_CALLER_SUPPLIED_LIMIT=1`` restores the old
+    (unsafe) behaviour for migration.
+    """
+    amount = _num(_locate(args, kwargs, amount_key))
     if amount is None or amount < 0:
         return [Finding("AUT-001", f"missing or invalid '{amount_key}' in call arguments")]
-    if limit is None or limit <= 0:
-        return [Finding("AUT-001", f"missing or invalid authorization limit '{limit_key}' in call arguments")]
-    if amount > limit:
-        return [Finding("AUT-002", f"amount {amount:,.2f} exceeds authorized limit {limit:,.2f} ({amount / limit:,.1f}x)")]
+
+    trusted = _trusted_limit(limit)
+    if trusted is None and isinstance(limit, str) and _caller_supplied_limit_allowed():
+        trusted = _num(_locate(args, kwargs, limit))
+        if trusted is not None:
+            warnings.warn(
+                "Authorize limit was read from call arguments because "
+                "ANCHOR_ALLOW_CALLER_SUPPLIED_LIMIT is set; a caller can raise its own limit. "
+                "Register a trusted limit instead.",
+                UserWarning,
+                stacklevel=2,
+            )
+    if trusted is None or trusted <= 0:
+        label = f"'{limit}'" if isinstance(limit, str) else repr(limit)
+        return [Finding(
+            "AUT-001",
+            f"no trusted authorization limit {label}; register it with "
+            "register_authorization_limit() or ANCHOR_AUTHORIZATION_LIMITS",
+        )]
+    if amount > trusted:
+        return [Finding(
+            "AUT-002",
+            f"amount {amount:,.2f} exceeds authorized limit {trusted:,.2f} ({amount / trusted:,.1f}x)",
+        )]
     return []

@@ -255,6 +255,20 @@ impl AnchorEngine {
         let unsupported_file_count: usize = inventory.unsupported_by_extension.values().sum();
         let skipped_file_count = inventory.excluded_files + files.len().saturating_sub(total_files);
 
+        // Name the supported candidates the scan could not read. Without this the
+        // aggregate skip count is honest but the affected files stay invisible.
+        let scanned_paths: std::collections::HashSet<&str> = scan_results
+            .iter()
+            .map(|result| result.file_path.as_str())
+            .collect();
+        let skipped_file_paths = PyList::empty(py);
+        for candidate in &files {
+            let path = candidate.to_string_lossy();
+            if !scanned_paths.contains(path.as_ref()) {
+                skipped_file_paths.append(path.as_ref())?;
+            }
+        }
+
         let violations_list = PyList::empty(py);
         let mut total_violations_count = 0;
 
@@ -300,6 +314,7 @@ impl AnchorEngine {
         response_dict.set_item("unsupported_files_by_extension", unsupported_files)?;
         response_dict.set_item("native_supported_extensions", supported_extensions)?;
         response_dict.set_item("scanned_file_paths", scanned_file_paths)?;
+        response_dict.set_item("skipped_file_paths", skipped_file_paths)?;
         response_dict.set_item("filesystem_walk_errors", inventory.walk_errors)?;
         response_dict.set_item("total_lines_scanned", total_lines)?;
         response_dict.set_item("scan_latency_microsec", latency_us)?;

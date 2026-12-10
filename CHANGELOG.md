@@ -2,6 +2,19 @@
 
 All notable changes to Anchor are documented here.
 
+## [Unreleased]
+
+### Security
+
+- `@enforce(authorize_amount=...)` no longer reads its authorization limit from call arguments. The limit is a literal number or a name resolved from `register_authorization_limit()` / `ANCHOR_AUTHORIZATION_LIMITS`; a caller can no longer raise its own ceiling. `ANCHOR_ALLOW_CALLER_SUPPLIED_LIMIT=1` restores the old behaviour for migration and logs a warning.
+- Streaming `httpx` responses are buffered and scanned before they are returned, instead of scanning as empty and letting output findings through. Streaming response bodies remain readable by the caller.
+- `anchor check --strict-scan` (or `ANCHOR_STRICT_SCAN=1`) exits non-zero when a supported file cannot be read/decoded or the filesystem walk reports errors. Reports now separate excluded files from unreadable supported files.
+
+### Fixed
+
+- `anchor.runtime.deactivate()` restores patched SDK attributes instead of only clearing the active flag.
+- Native scan coverage names the supported files it could not read, rather than only reporting an aggregate count.
+
 ## [6.1.3] - 2026-12-09
 
 ### Added

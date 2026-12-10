@@ -96,6 +96,40 @@ def test_unreadable_supported_file_is_named_in_coverage(monkeypatch, isolated_fs
         assert "latin1.py" in native_skipped["unreadable_path_sample"]["paths"]
 
 
+def test_strict_scan_fails_on_unreadable_supported_file(monkeypatch, isolated_fs):
+    _verified(monkeypatch)
+    runner = CliRunner()
+    with isolated_fs():
+        Path("ok.py").write_text("x = 1\n")
+        Path("latin1.py").write_bytes(b"# caf\xe9\nvalue = 1\n")  # not valid UTF-8
+        result = runner.invoke(cli_mod.cli, ["check", "--strict-scan", "--format", "json", "."])
+        assert result.exit_code == 2, result.output
+        report = json.loads(result.output)
+        assert report["scan_incomplete"] is True
+        assert report["scan_incomplete_reasons"]
+        assert report["scan_coverage"]["files_skipped"]["native_code"]["unreadable"] == 1
+
+
+def test_strict_scan_env_flag_is_honoured(monkeypatch, isolated_fs):
+    _verified(monkeypatch)
+    monkeypatch.setenv("ANCHOR_STRICT_SCAN", "1")
+    runner = CliRunner()
+    with isolated_fs():
+        Path("latin1.py").write_bytes(b"# caf\xe9\nvalue = 1\n")
+        result = runner.invoke(cli_mod.cli, ["check", "--format", "json", "."])
+        assert result.exit_code == 2, result.output
+
+
+def test_strict_scan_passes_when_everything_is_readable(monkeypatch, isolated_fs):
+    _verified(monkeypatch)
+    runner = CliRunner()
+    with isolated_fs():
+        Path("ok.py").write_text("x = 1\n")
+        result = runner.invoke(cli_mod.cli, ["check", "--strict-scan", "--format", "json", "."])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["scan_incomplete"] is False
+
+
 def test_detector_patterns_in_anchor_policy_are_not_reported_as_code_findings(monkeypatch, isolated_fs):
     _verified(monkeypatch)
     runner = CliRunner()

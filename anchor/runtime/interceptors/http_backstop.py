@@ -176,7 +176,7 @@ def _patched_httpx_send(self, request, **kwargs):
 
             response = _httpx_original_send(self, request, **kwargs)
 
-            resp_text = extract_response_text(response.content or b"", provider)
+            resp_text = extract_response_text(_httpx_response_body(response), provider)
             if resp_text:
                 resp_result = scan_response(resp_text, provider)
                 _handle_response_result(resp_result)
@@ -189,11 +189,36 @@ def _patched_httpx_send(self, request, **kwargs):
 
 
 def _httpx_body(request) -> bytes:
-    """Request body as bytes; streaming bodies that were not read yet scan as empty."""
+    """Request body as bytes, buffering streaming bodies so they can be scanned.
+
+    ``Request.read()`` replaces a non-replayable stream with ``ByteStream``, so the
+    caller can still send it after this returns.
+    """
     try:
         return request.content or b""
     except Exception:
-        return b""
+        return request.read() or b""
+
+
+def _httpx_response_body(response) -> bytes:
+    """Response body as bytes, buffering a streamed response before it is scanned.
+
+    A streamed response has no ``.content`` until it is read; returning ``b""`` here
+    would silently skip output scanning (fail-open). Reading caches ``_content`` and
+    leaves ``iter_bytes()`` working for the caller.
+    """
+    try:
+        return response.content or b""
+    except Exception:
+        return response.read() or b""
+
+
+async def _httpx_async_response_body(response) -> bytes:
+    """Async counterpart to :func:`_httpx_response_body`."""
+    try:
+        return response.content or b""
+    except Exception:
+        return await response.aread() or b""
 
 
 # ---------------------------------------------------------------------------
@@ -217,11 +242,7 @@ async def _patched_httpx_async_send(self, request, **kwargs):
 
     response = await _httpx_async_original_send(self, request, **kwargs)
 
-    try:
-        content = response.content  # populated unless the caller streams
-    except Exception:
-        content = b""
-    resp_text = extract_response_text(content or b"", provider)
+    resp_text = extract_response_text(await _httpx_async_response_body(response), provider)
     if resp_text:
         _handle_response_result(scan_response(resp_text, provider))
     return response

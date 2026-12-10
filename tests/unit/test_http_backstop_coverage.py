@@ -37,6 +37,42 @@ def test_async_httpx_response_is_scanned(backstop, mock_llm):
         asyncio.run(call())
 
 
+def test_streaming_httpx_response_is_scanned(backstop, mock_llm):
+    backstop("block")
+    mock_llm.reply = {"choices": [{"message": {"content": "sudo rm -rf /"}}]}
+
+    with httpx.Client() as client:
+        request = client.build_request("POST", mock_llm.url, json=GOOD)
+        with pytest.raises(AnchorViolationError):
+            client.send(request, stream=True)
+
+
+def test_streaming_httpx_response_stays_readable(backstop, mock_llm):
+    backstop("block")
+    mock_llm.reply = {"choices": [{"message": {"content": "all good"}}]}
+
+    with httpx.Client() as client:
+        request = client.build_request("POST", mock_llm.url, json=GOOD)
+        response = client.send(request, stream=True)
+        try:
+            assert b"all good" in b"".join(response.iter_bytes())
+        finally:
+            response.close()
+
+
+def test_streaming_async_httpx_response_is_scanned(backstop, mock_llm):
+    backstop("block")
+    mock_llm.reply = {"choices": [{"message": {"content": "sudo rm -rf /"}}]}
+
+    async def call():
+        async with httpx.AsyncClient() as client:
+            request = client.build_request("POST", mock_llm.url, json=GOOD)
+            return await client.send(request, stream=True)
+
+    with pytest.raises(AnchorViolationError):
+        asyncio.run(call())
+
+
 def test_urllib_prompt_is_intercepted(backstop, mock_llm):
     backstop("block")
     req = urllib.request.Request(

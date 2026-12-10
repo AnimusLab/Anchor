@@ -63,6 +63,113 @@ def test_init_prompts_for_gitignore_and_hook_only_once(repo, monkeypatch):
     assert result.exit_code == 0, result.output
     assert result.output.count("Add `.anchor/cache/` to `.gitignore`?") == 1
     assert result.output.count("Install Git pre-commit hook?") == 1
+    assert result.output.count("Register public identity with AnimusLab Registry?") == 1
+
+
+CONSENT_QUESTIONS = (
+    "Add `.anchor/cache/` to `.gitignore`?",
+    "Install Git pre-commit hook?",
+    "Register public identity with AnimusLab Registry?",
+)
+
+
+def _init_interactively(monkeypatch, answers):
+    monkeypatch.setattr("anchor.cli._stdin_is_interactive", lambda: True)
+    result = CliRunner().invoke(cli, ["init"], input="\n".join(answers) + "\n")
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_init_accepting_each_consent_performs_each_action_once(repo, monkeypatch):
+    out = _init_interactively(monkeypatch, ["y", "y", "y"])
+
+    assert out.count("   [OK] Added `.anchor/cache/` & private key to .gitignore") == 1
+    assert out.count("   [OK] Installed Git pre-commit hook") == 1
+    assert out.count("   [NOT SENT]") == 1
+
+    gitignore = (repo / ".gitignore").read_text().splitlines()
+    assert gitignore.count(".anchor/cache/") == 1
+    assert gitignore.count(".anchor/keys/ed25519_private.pem") == 1
+
+    hook = (repo / ".git/hooks/pre-commit").read_text()
+    assert hook.count("# anchor-managed-pre-commit:v1") == 1
+    # A managed hook must not be backed up as though it were a foreign hook.
+    assert not (repo / ".git/hooks/pre-commit.bak").exists()
+
+
+def test_declining_registration_keeps_the_public_key_local(repo, monkeypatch):
+    def _no_network(*_args, **_kwargs):
+        raise AssertionError("anchor init must not make network calls")
+
+    monkeypatch.setattr("socket.socket.connect", _no_network)
+    out = _init_interactively(monkeypatch, ["n", "n", "n"])
+
+    pub_path = repo / ".anchor/keys/ed25519_public.pem"
+    priv_path = repo / ".anchor/keys/ed25519_private.pem"
+    assert pub_path.is_file() and priv_path.is_file()
+    public_key = pub_path.read_text().strip()
+    assert len(public_key) == 64
+    assert all(char in "0123456789abcdef" for char in public_key.lower())
+    assert public_key != priv_path.read_text().strip()
+    assert out.count("   [LOCAL ONLY]") == 1
+    assert "[NOT SENT]" not in out
+    assert "queued" not in out
+
+
+def test_repeated_init_is_idempotent_for_completed_setup(repo, monkeypatch):
+    first = _init_interactively(monkeypatch, ["y", "y", "y"])
+    private_key = (repo / ".anchor/keys/ed25519_private.pem").read_text()
+    public_key = (repo / ".anchor/keys/ed25519_public.pem").read_text()
+    hook = (repo / ".git/hooks/pre-commit").read_text()
+    governance_files = {
+        p.relative_to(repo / ".anchor") for p in (repo / ".anchor").rglob("*.anchor")
+    }
+
+    second = _init_interactively(monkeypatch, ["y", "y", "y"])
+
+    assert (repo / ".anchor/keys/ed25519_private.pem").read_text() == private_key
+    assert (repo / ".anchor/keys/ed25519_public.pem").read_text() == public_key
+    assert (repo / ".git/hooks/pre-commit").read_text() == hook
+    assert not (repo / ".git/hooks/pre-commit.bak").exists()
+    assert "[BACKUP]" not in second
+
+    gitignore = (repo / ".gitignore").read_text().splitlines()
+    assert gitignore.count(".anchor/cache/") == 1
+    assert gitignore.count(".anchor/keys/ed25519_private.pem") == 1
+
+    assert {
+        p.relative_to(repo / ".anchor") for p in (repo / ".anchor").rglob("*.anchor")
+    } == governance_files
+    assert not (repo / ".anchor" / "governance").exists()
+    assert first.count("   [OK] Installed Git pre-commit hook") == 1
+    assert second.count("   [OK] Installed Git pre-commit hook") == 1
+
+
+def test_no_prompt_mode_never_asks_for_consent(repo):
+    result = CliRunner().invoke(cli, ["init", "--no-prompt"], input="")
+    assert result.exit_code == 0, result.output
+    for question in CONSENT_QUESTIONS:
+        assert question not in result.output
+    assert ".anchor/keys/ed25519_private.pem" in (repo / ".gitignore").read_text()
+    assert not (repo / ".git/hooks/pre-commit").exists()
+
+
+def test_non_tty_without_no_prompt_does_not_block(repo):
+    # CliRunner supplies a non-tty stdin, matching CI / Docker / piped input.
+    result = CliRunner().invoke(cli, ["init"], input="")
+    assert result.exit_code == 0, result.output
+    for question in CONSENT_QUESTIONS:
+        assert question not in result.output
+
+
+def test_explicit_flags_skip_their_prompts_but_still_act(repo, monkeypatch):
+    monkeypatch.setattr("anchor.cli._stdin_is_interactive", lambda: True)
+    result = CliRunner().invoke(cli, ["init", "--gitignore", "--hook"], input="n\n")
+    assert result.exit_code == 0, result.output
+    assert "Add `.anchor/cache/` to `.gitignore`?" not in result.output
+    assert "Install Git pre-commit hook?" not in result.output
+    assert ".anchor/cache/" in (repo / ".gitignore").read_text()
+    assert (repo / ".git/hooks/pre-commit").is_file()
 
 
 def test_all_flag_explicitly_uses_every_bundled_pack(repo):
@@ -215,7 +322,7 @@ def test_hook_backs_up_an_existing_hook(repo):
 
 def test_registry_message_does_not_claim_the_key_was_queued(repo):
     # CliRunner stdin is not a tty, so this exercises the non-interactive path.
-    # The interactive "y" answer is covered by test_registry_yes_through_a_pty.
+    # The interactive "y" answer is covered by test_all_consent_prompts_appear_once_in_a_real_pty.
     result = CliRunner().invoke(cli, ["init"], input="n\nn\ny\n")
     assert "queued" not in result.output and "REGISTERED" not in result.output
     assert "NOT SENT" in result.output or "LOCAL ONLY" in result.output
@@ -228,8 +335,14 @@ def test_hub_key_is_not_echoed_or_claimed_as_provisioned(repo):
     assert "not validated" in out
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="needs a pty")
-def test_registry_yes_through_a_pty(repo):
+_PTY_PROMPTS = (
+    b"Add `.anchor/cache/` to `.gitignore`?",
+    b"Install Git pre-commit hook?",
+    b"Register public identity with AnimusLab Registry?",
+)
+
+
+def _run_init_pty(repo, answer: bytes) -> str:
     import pty
     import select
     import time
@@ -237,24 +350,70 @@ def test_registry_yes_through_a_pty(repo):
     pid, fd = pty.fork()
     if pid == 0:  # child
         os.environ["PYTHONPATH"] = PKG_ROOT
+        os.chdir(str(repo))
         os.execv(sys.executable, [sys.executable, "-m", "anchor", "init"])
+
     out = b""
-    deadline = time.time() + 30
+    answered = 0
+    status = None
+    deadline = time.time() + 60
     while time.time() < deadline:
-        ready, _, _ = select.select([fd], [], [], 1)
-        if not ready:
-            continue
-        try:
-            chunk = os.read(fd, 4096)
-        except OSError:
+        ready, _, _ = select.select([fd], [], [], 0.2)
+        if ready:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                chunk = b""
+            if not chunk:
+                break
+            out += chunk
+            while answered < len(_PTY_PROMPTS) and _PTY_PROMPTS[answered] in out:
+                os.write(fd, answer)
+                answered += 1
+        done, wait_status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            status = wait_status
+            while True:
+                ready, _, _ = select.select([fd], [], [], 0.2)
+                if not ready:
+                    break
+                try:
+                    chunk = os.read(fd, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                out += chunk
             break
-        if not chunk:
-            break
-        out += chunk
-        if chunk.rstrip().endswith(b":") or b"[y/N]" in chunk or b"[Y/n]" in chunk:
-            os.write(fd, b"y\n")
-    os.waitpid(pid, 0)
-    text = out.decode(errors="replace")
-    assert "Register public identity" in text
-    assert "NOT SENT" in text
+    else:
+        os.kill(pid, 9)
+        os.waitpid(pid, 0)
+        raise AssertionError("anchor init did not finish in a pty")
+
+    if status is None:
+        _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0, out.decode(errors="replace")
+    return out.decode(errors="replace")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX pty")
+def test_all_consent_prompts_appear_once_in_a_real_pty(repo):
+    text = _run_init_pty(repo, b"y\n")
+
+    for prompt in _PTY_PROMPTS:
+        assert text.count(prompt.decode()) == 1, text
+    assert text.count("   [OK] Installed Git pre-commit hook") == 1
+    assert text.count("   [NOT SENT]") == 1
     assert "queued" not in text and "[REGISTERED]" not in text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX pty")
+def test_pty_declining_each_consent_has_no_side_effects(repo):
+    text = _run_init_pty(repo, b"n\n")
+
+    assert ".anchor/cache/" not in (repo / ".gitignore").read_text()
+    assert not (repo / ".git/hooks/pre-commit").exists()
+    assert "   [LOCAL ONLY]" in text
+    assert "[NOT SENT]" not in text
+
+

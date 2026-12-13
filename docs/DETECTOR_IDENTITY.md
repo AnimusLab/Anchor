@@ -71,6 +71,12 @@ These mappings were checked against the signed rule text, not inferred from the 
 - `SEC-010` ← `CODE-SEC-010-PYEXEC` — insecure Python execution.
 - `ETH-001` ← `CODE-ETH-001-PROXY` — bias/discrimination through a prohibited proxy feature.
 
+The semantic taint analyser adds eight more MAPPED detectors, so the same governance rule can
+have a precise implementation: `SEM-SEC-001-TAINT`, `SEM-SEC-002-TAINT`, `SEM-SEC-004-TAINT`,
+`SEM-SEC-006-TAINT`, `SEM-SEC-007-TAINT`, `SEM-SEC-008-TAINT`, `SEM-SEC-009-TAINT` and
+`SEM-SEC-010-TAINT`. They are implementation identities in their own right; the canonical rule
+is what they implement. See `docs/SEMANTIC_ANALYSIS.md`.
+
 ## Unmapped detectors
 
 These detectors have no verified canonical rule. They emit a legacy identifier for

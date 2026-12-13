@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import argparse
 import re
+import sys
 from collections import defaultdict
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:  # allow `python scripts/rule_coverage.py` from any cwd
+    sys.path.insert(0, str(ROOT))
 
 
 def declared():
@@ -54,11 +57,30 @@ def _rust_detectors():
     return mapped, unmapped
 
 
+def _semantic_detectors():
+    """Return ``rule -> description`` for the Python taint analyser."""
+    from anchor.scanner.semantic import RULES
+
+    return {
+        rule.rule_id: f"Python semantic taint ({rule.detector_id})"
+        for rule in RULES
+    }
+
+
 def detectors():
     found, unmapped = _rust_detectors()
+    for rid, how in _semantic_detectors().items():
+        found.setdefault(rid, how)
     guard = (ROOT / "anchor" / "guard.py").read_text(encoding="utf-8-sig")
     for rid in re.findall(r'\(\s*"([A-Z]+-\d+)"\s*,\s*re\.compile', guard):
         found.setdefault(rid, "Python payload rule (@guard)")
+    prompt = (ROOT / "anchor" / "runtime" / "guard.py").read_text(encoding="utf-8-sig")
+    for rid in re.findall(r'"(PRM-\d+)"', prompt):
+        found.setdefault(rid, "Python prompt rule (interceptor)")
+    from anchor.scanner.supplemental import RULES as SUPPLEMENTAL_RULES
+
+    for rule in SUPPLEMENTAL_RULES:
+        found.setdefault(rule.rule_id, f"Supplemental text regex ({rule.detector_id})")
     for path in (ROOT / "anchor" / "runtime" / "interceptors").glob("*scanner.py"):
         for rid in re.findall(r'"((?:PRM|RSP)-\d+)"', path.read_text(encoding="utf-8-sig")):
             found.setdefault(rid, f"Python interceptor ({path.stem})")
@@ -66,6 +88,12 @@ def detectors():
         # ETH-001 also has a static Rust detector, so merge rather than overwrite.
         found[rid] = f"{found[rid]} + Structured Mode (@enforce)" if rid in found else "Structured Mode (@enforce)"
     return found, unmapped
+
+
+def semantic_rules():
+    from anchor.scanner.semantic import RULES
+
+    return list(RULES)
 
 
 def render() -> str:
@@ -96,7 +124,10 @@ def render() -> str:
         "",
         "## Detectors",
         "",
-        "| Verified rule | Detector |",
+        "IDs declared in `anchor/governance` are verified mappings; other rows are implementation",
+        "detectors whose ID is not a declared rule.",
+        "",
+        "| Rule or detector ID | Implementation |",
         "|---|---|",
         *[f"| {rid} | {how} |" for rid, how in sorted(det.items())],
         "",
@@ -105,6 +136,18 @@ def render() -> str:
         "| Detector | Legacy ID | Implementation |",
         "|---|---|---|",
         *[f"| {detector_id} | {legacy_id} | {how} |" for detector_id, legacy_id, how in sorted(unmapped)],
+        "",
+        "## Python semantic (taint) detectors",
+        "",
+        "| Verified rule | Detector | What it requires |",
+        "|---|---|---|",
+        *[
+            f"| {rule.rule_id} | {rule.detector_id} | {rule.description} |"
+            for rule in sorted(semantic_rules(), key=lambda r: r.rule_id)
+        ],
+        "",
+        "Taint is tracked within one function. A value returned by a helper and passed to a",
+        "sink elsewhere is not followed; the pattern detectors still cover that case.",
         "",
         "## Declared without a detector",
         "",

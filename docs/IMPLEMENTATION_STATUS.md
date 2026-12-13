@@ -6,17 +6,20 @@ A detector describes *how this implementation recognises a possible violation*; 
 rule describes *what must be governed*. Only an explicitly verified mapping counts as coverage.
 
 - Declared rules (policy text in `anchor/governance`): **132**
-- Declared rules with a verified detector mapping: **8** (ETH-001, ETH-003, EU-ART12, SEC-001, SEC-002, SEC-004, SEC-007, SEC-010)
-- Declared rules with no detector yet: **124**
+- Declared rules with a verified detector mapping: **11** (ETH-001, ETH-003, EU-ART12, SEC-001, SEC-002, SEC-004, SEC-006, SEC-007, SEC-008, SEC-009, SEC-010)
+- Declared rules with no detector yet: **121**
 - Implementation detectors without a verified canonical mapping: **3** (CODE-AGT-001-TRANSPARENCY, CODE-OPS-001-LEGACY, CODE-SEC-002-SECRET)
-- Detector IDs that are not declared in the rule files: AGT-010, AGT-011, AGT-012, AGT-013, AUT-001, AUT-002, RSP-001, RSP-002, RSP-003, RSP-004, RSP-005, RSP-006, RSP-007, RSP-010, RSP-011, RSP-012, RSP-013, RSP-020, RSP-021, RSP-030, RSP-031, RSP-032, RSP-040, RSP-050, RSP-051, RSP-052, RSP-053, STR-001, STR-002
+- Detector IDs that are not declared in the rule files: AGT-010, AGT-011, AGT-012, AGT-013, AUT-001, AUT-002, PRM-001, PRM-002, PRM-003, PRM-010, PRM-020, PRM-050, PRM-051, RSP-001, RSP-002, RSP-003, RSP-004, RSP-005, RSP-006, RSP-007, RSP-010, RSP-011, RSP-012, RSP-013, RSP-020, RSP-021, RSP-030, RSP-031, RSP-032, RSP-040, RSP-050, RSP-051, RSP-052, RSP-053, SEC-020, SEC-021, SEC-022, SEC-023, SEC-024, SEC-025, SEC-026, STR-001, STR-002
 
 A declared-only rule maps a statute to a mitigation but nothing fires on it. Do not cite it as an
 enforced control.
 
 ## Detectors
 
-| Verified rule | Detector |
+IDs declared in `anchor/governance` are verified mappings; other rows are implementation
+detectors whose ID is not a declared rule.
+
+| Rule or detector ID | Implementation |
 |---|---|
 | AGT-010 | Python payload rule (@guard) |
 | AGT-011 | Python payload rule (@guard) |
@@ -27,6 +30,13 @@ enforced control.
 | ETH-001 | Rust scanner (CODE-ETH-001-PROXY; legacy ETH-001) + Structured Mode (@enforce) |
 | ETH-003 | Rust scanner (CODE-AGT-001-OVERSIGHT; legacy AGT-001) |
 | EU-ART12 | Rust scanner (CODE-RBI-007-LOGGING; legacy RBI-007) |
+| PRM-001 | Python prompt rule (interceptor) |
+| PRM-002 | Python prompt rule (interceptor) |
+| PRM-003 | Python prompt rule (interceptor) |
+| PRM-010 | Python prompt rule (interceptor) |
+| PRM-020 | Python prompt rule (interceptor) |
+| PRM-050 | Python prompt rule (interceptor) |
+| PRM-051 | Python prompt rule (interceptor) |
 | RSP-001 | Python interceptor (output_scanner) |
 | RSP-002 | Python interceptor (output_scanner) |
 | RSP-003 | Python interceptor (output_scanner) |
@@ -51,8 +61,18 @@ enforced control.
 | SEC-001 | Rust scanner (CODE-SEC-001-INJECTION; legacy SEC-001) |
 | SEC-002 | Rust scanner (CODE-SEC-002-POISONING; legacy SEC-002) |
 | SEC-004 | Rust scanner (CODE-SEC-004-CREDENTIALS; legacy SEC-004) |
+| SEC-006 | Python semantic taint (SEM-SEC-006-TAINT) |
 | SEC-007 | Rust scanner (CODE-SEC-007-SHELL; legacy SEC-007) |
+| SEC-008 | Python semantic taint (SEM-SEC-008-TAINT) |
+| SEC-009 | Python semantic taint (SEM-SEC-009-TAINT) |
 | SEC-010 | Rust scanner (CODE-SEC-010-PYEXEC; legacy SEC-010) |
+| SEC-020 | Supplemental text regex (TEXT-SEC-020) |
+| SEC-021 | Supplemental text regex (TEXT-SEC-021) |
+| SEC-022 | Supplemental text regex (TEXT-SEC-022) |
+| SEC-023 | Supplemental text regex (TEXT-SEC-023) |
+| SEC-024 | Supplemental text regex (TEXT-SEC-024) |
+| SEC-025 | Supplemental text regex (TEXT-SEC-025) |
+| SEC-026 | Supplemental text regex (TEXT-SEC-026) |
 | STR-001 | Structured Mode (@enforce) |
 | STR-002 | Structured Mode (@enforce) |
 
@@ -63,6 +83,22 @@ enforced control.
 | CODE-AGT-001-TRANSPARENCY | AGT-001 | Rust scanner |
 | CODE-OPS-001-LEGACY | OPS-001 | Rust scanner |
 | CODE-SEC-002-SECRET | SEC-002 | Rust scanner |
+
+## Python semantic (taint) detectors
+
+| Verified rule | Detector | What it requires |
+|---|---|---|
+| SEC-001 | SEM-SEC-001-TAINT | Request, stdin or tool data flows into a prompt argument without a sanitiser. |
+| SEC-002 | SEM-SEC-002-TAINT | An untrusted document is written to a retrieval index without provenance checks. |
+| SEC-004 | SEM-SEC-004-TAINT | Content read from a credential file reaches a network or prompt sink. |
+| SEC-006 | SEM-SEC-006-TAINT | Request-controlled data is used as a URL, host or socket target. |
+| SEC-007 | SEM-SEC-007-TAINT | A command string built from untrusted data is executed through a shell. |
+| SEC-008 | SEM-SEC-008-TAINT | pickle/marshal/dill/yaml/torch deserializes bytes the application does not control. |
+| SEC-009 | SEM-SEC-009-TAINT | A tainted value is interpolated into the SQL text instead of passed as a parameter. |
+| SEC-010 | SEM-SEC-010-TAINT | eval/exec/compile receives an expression or module name derived from request data. |
+
+Taint is tracked within one function. A value returned by a helper and passed to a
+sink elsewhere is not followed; the pattern detectors still cover that case.
 
 ## Declared without a detector
 
@@ -82,6 +118,6 @@ enforced control.
 - **legal.anchor** (2): LEG-001, LEG-002
 - **operational.anchor** (1): OPS-001
 - **privacy.anchor** (3): PRV-001, PRV-002, PRV-003
-- **security.anchor** (6): SEC-003, SEC-005, SEC-006, SEC-008, SEC-009, SEC-011
+- **security.anchor** (3): SEC-003, SEC-005, SEC-011
 - **shared.anchor** (3): SHR-001, SHR-002, SHR-003
 - **supply_chain.anchor** (3): SUP-001, SUP-002, SUP-003

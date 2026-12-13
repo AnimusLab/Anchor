@@ -328,6 +328,50 @@ def _relabel_for_language(violation: Dict[str, Any]) -> None:
         violation["name"] = "Insecure Dynamic Code Execution (eval/exec/dynamic import)"
 
 
+# A taint finding is strictly more precise than a line-pattern finding for the
+# same defect, so the pattern finding is dropped at the same location.
+_TAINT_SUPERSEDES: Dict[str, frozenset] = {
+    "SEM-SEC-008-TAINT": frozenset({"TEXT-SEC-023"}),
+    "SEM-SEC-010-TAINT": frozenset({"TEXT-SEC-023"}),
+}
+
+
+def _merge_semantic_findings(existing: List[Dict[str, Any]], additions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Add taint findings unless an equivalent detector already reported that line.
+
+    Two mechanisms can match the same defect. When a taint finding is strictly
+    more precise than a line-pattern finding at the same location, the taint
+    finding wins; otherwise the existing finding is kept and the duplicate is
+    dropped. Native detectors keep their report identity for compatibility.
+    """
+    merged = list(existing)
+    seen = {
+        (v.get("file"), int(v.get("line", 0) or 0), str(v.get("canonical_rule_ids", "")))
+        for v in merged
+        if v.get("canonical_rule_ids")
+    }
+    superseded: Set[Tuple[Any, int, str]] = set()
+    for violation in additions:
+        key = (
+            violation.get("file"),
+            int(violation.get("line", 0) or 0),
+            str(violation.get("canonical_rule_ids", "")),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(violation)
+        for pattern_id in _TAINT_SUPERSEDES.get(str(violation.get("detector_ids", "")), ()):
+            superseded.add((violation.get("file"), int(violation.get("line", 0) or 0), pattern_id))
+    if superseded:
+        merged = [
+            v for v in merged
+            if (v.get("file"), int(v.get("line", 0) or 0), str(v.get("detector_ids", "")))
+            not in superseded
+        ]
+    return merged
+
+
 def _collect_violations(target_dir: str, severity: str = "error", engine=None):
     """Scan ``target_dir`` and return ``(engine_result, violations)`` after every filter.
 
@@ -335,6 +379,7 @@ def _collect_violations(target_dir: str, severity: str = "error", engine=None):
     patterns, effective severity, and the ``--severity`` threshold.
     """
     from anchor.scanner.pragmas import apply_pragmas, filter_detector_metadata_findings, filter_violations
+    from anchor.scanner.semantic import scan_semantic
     from anchor.scanner.supplemental import scan_supplemental
 
     engine = engine or AnchorEngine()
@@ -348,6 +393,9 @@ def _collect_violations(target_dir: str, severity: str = "error", engine=None):
     supplemental_coverage = {}
     supplemental_violations = scan_supplemental(target_dir, raw_violations, coverage=supplemental_coverage)
     raw_violations = raw_violations + filter_violations(supplemental_violations)
+    semantic_coverage: Dict[str, Any] = {}
+    semantic_violations = filter_violations(scan_semantic(target_dir, coverage=semantic_coverage))
+    raw_violations = _merge_semantic_findings(raw_violations, semantic_violations)
     raw_violations, detector_metadata_suppressed = filter_detector_metadata_findings(raw_violations)
     for v in raw_violations:
         _relabel_for_language(v)
@@ -364,6 +412,7 @@ def _collect_violations(target_dir: str, severity: str = "error", engine=None):
     filtered_violations = [v for v in filtered_violations if _SEVERITY_RANK[v["severity"]] >= _threshold]
     detailed_res = dict(detailed_res)
     detailed_res["supplemental_coverage"] = supplemental_coverage
+    detailed_res["semantic_coverage"] = semantic_coverage
     detailed_res["detector_metadata_findings_suppressed"] = detector_metadata_suppressed
     return detailed_res, filtered_violations
 
@@ -777,6 +826,7 @@ def check(ctx, paths, fmt, severity, model, metadata, context, strict_scan):
         engine,
         _declared_rule_severities().keys(),
         detailed_res.get("detector_metadata_findings_suppressed", 0),
+        detailed_res.get("semantic_coverage", {}),
     )
 
     native_skips = scan_coverage["files_skipped"]["native_code"]

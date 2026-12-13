@@ -67,13 +67,19 @@ def build_scan_coverage(
     engine: Any,
     declared_rule_ids: Iterable[str],
     detector_metadata_suppressed: int = 0,
+    semantic: dict | None = None,
 ) -> dict:
     """Summarize exactly what each scan layer read; do not imply broader assurance."""
     native_paths = set(native_result.get("scanned_file_paths", []))
     supplemental_paths = set(supplemental.get("scanned_file_paths", []))
     native_detectors = _detectors(engine) if native_paths else []
+    semantic = semantic or {}
+    semantic_files = int(semantic.get("files_analyzed", 0) or 0)
 
-    from anchor.scanner.supplemental import RULES
+    from anchor.scanner.supplemental import RULES as SUPPLEMENTAL_RULES
+    from anchor.scanner.semantic import detectors as semantic_detectors
+
+    semantic_detectors = semantic_detectors() if semantic_files else []
 
     supplemental_detectors = [
         {
@@ -84,7 +90,7 @@ def build_scan_coverage(
             "layer": "supplemental_text",
             "extensions": sorted(rule.extensions) if rule.extensions else ["all readable text"],
         }
-        for rule in RULES
+        for rule in SUPPLEMENTAL_RULES
         if rule.rule_id in {detector["id"] for detector in supplemental.get("detectors", [])}
     ]
     # Count a declared rule as covered only by a verified canonical mapping (or a
@@ -94,7 +100,12 @@ def build_scan_coverage(
         for detector in native_detectors
         if detector.get("canonical_rule_id")
     }
-    active_rule_ids.update(rule.rule_id for rule in RULES)
+    active_rule_ids.update(rule.rule_id for rule in SUPPLEMENTAL_RULES)
+    active_rule_ids.update(
+        detector["canonical_rule_id"]
+        for detector in semantic_detectors
+        if detector.get("canonical_rule_id")
+    )
     undeclared = sorted(set(declared_rule_ids) - active_rule_ids)
     native_unsupported_by_extension = dict(native_result.get("unsupported_files_by_extension", {}))
     native_unsupported = sum(native_unsupported_by_extension.values())
@@ -114,8 +125,10 @@ def build_scan_coverage(
             "unique": files_unique_scanned,
             "native_code": len(native_paths),
             "supplemental_text": len(supplemental_paths),
+            "python_semantic": semantic_files,
             "native_code_path_sample": _relative_path_sample(native_paths, target_dir),
             "supplemental_text_path_sample": _relative_path_sample(supplemental_paths, target_dir),
+            "python_semantic_path_sample": semantic.get("files_analyzed_sample", [])[:200],
         },
         "files_skipped": {
             "native_code": {
@@ -151,6 +164,7 @@ def build_scan_coverage(
         "detectors_executed": {
             "native_code": native_detectors,
             "supplemental_text": supplemental_detectors,
+            "python_semantic": semantic_detectors,
         },
         "legacy_identifiers": {
             "deprecated": sorted(
@@ -175,7 +189,8 @@ def build_scan_coverage(
             "Runtime @guard/@enforce checks on live application calls.",
             "Model-weight checks unless --model is supplied.",
             "Threat-model-driven enforcement; --context parsing is informational only.",
-            "Architectural and semantic security review beyond the listed pattern detectors.",
+            "Whole-program dataflow across modules; taint is tracked within a function.",
+            "Semantic analysis of languages other than Python; pattern detectors still run.",
         ],
         "assurance": "NO_FINDINGS_IN_EXECUTED_CHECKS is not proof that the repository has no vulnerabilities, and is not a compliance certification.",
     }

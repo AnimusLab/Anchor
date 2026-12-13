@@ -6,6 +6,12 @@ All notable changes to Anchor are documented here.
 
 ### Added
 
+- Semantic taint analysis for Python: `anchor check` now follows request, stdin, tool and
+  handler data to LLM prompt arguments, vector-store writes, shells, SQL text, `eval`/`exec`,
+  deserializers and credential egress. Eight `SEM-*` detectors implement `SEC-001`, `SEC-002`,
+  `SEC-004`, `SEC-006`, `SEC-007`, `SEC-008`, `SEC-009` and `SEC-010`; sanitisers clear taint.
+  Declared rules with a verified detector mapping rise from 8 to 11. See
+  `docs/SEMANTIC_ANALYSIS.md`.
 - Detector identity is separate from governance identity. Every Rust `CODE_RULES` entry has a unique `detector_id`; `rule_id` is only set for semantically verified canonical rules; `legacy_rule_id` keeps the identifier older reports and pragmas use.
 - Structured reports expose `detector_ids` and `canonical_rule_ids` alongside the unchanged `aggregated_rule_ids`; runtime payload audits expose `matched_detector_ids` and `matched_canonical_rule_ids`; `anchor check` shows detector and canonical identities separately.
 - `scan_coverage.legacy_identifiers.deprecated` and the per-detector `legacy_id_deprecated` flag mark legacy IDs shared by more than one detector (`AGT-001`, `SEC-002`). They stay valid for reports and pragmas but no longer identify a single check.

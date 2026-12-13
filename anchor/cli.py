@@ -276,7 +276,9 @@ def _declared_rule_severities() -> Dict[str, str]:
 def _effective_severity(violation: Dict[str, Any]) -> str:
     """Severity of a finding: the highest severity its rules declare, else what the scanner reported."""
     declared = _declared_rule_severities()
-    ids = [r.strip() for r in str(violation.get("aggregated_rule_ids", "")).split(",") if r.strip()]
+    ids: List[str] = []
+    for field in ("aggregated_rule_ids", "canonical_rule_ids"):
+        ids.extend(r.strip() for r in str(violation.get(field, "")).split(",") if r.strip())
     known = [declared[r] for r in ids if r in declared]
     if known:
         return max(known, key=_SEVERITY_RANK.__getitem__)

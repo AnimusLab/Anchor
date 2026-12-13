@@ -106,6 +106,18 @@ def test_unrelated_detector_pragma_does_not_hide_the_secret_violation(tmp_path):
     assert [v["detector_ids"] for v in data["violations"]] == ["CODE-SEC-002-SECRET"]
 
 
+def test_canonical_severity_applies_when_the_legacy_id_is_undeclared():
+    from anchor.cli import _effective_severity
+
+    # RBI-007 is not a declared rule; EU-ART12 is, and it is a blocker.
+    violation = {
+        "aggregated_rule_ids": "RBI-007",
+        "canonical_rule_ids": "EU-ART12",
+        "severity": "error",
+    }
+    assert _effective_severity(violation) == "blocker"
+
+
 def test_human_report_names_the_detector(tmp_path):
     path = tmp_path / "a.py"
     path.write_text('oversight = "bypass_human_auth"\n', encoding="utf-8")

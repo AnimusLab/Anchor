@@ -12,7 +12,7 @@ import shlex
 import subprocess
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import click
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 
 try:
     from anchor_core_rs import AnchorEngine

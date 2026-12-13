@@ -52,6 +52,7 @@ TABLE_KEYS = {
     "name",
     "pattern",
     "runtime",
+    "legacy_id_deprecated",
 }
 
 
@@ -79,6 +80,14 @@ def test_table_entries_are_complete(table):
         assert r["id"] == r["legacy_rule_id"]
         assert r["rule_id"] is None or isinstance(r["rule_id"], str)
         assert isinstance(r["runtime"], bool)
+        assert isinstance(r["legacy_id_deprecated"], bool)
+
+
+def test_shared_legacy_ids_are_marked_deprecated(table):
+    shared = {r["id"] for r in table if r["legacy_id_deprecated"]}
+    assert shared == {"AGT-001", "SEC-002"}
+    for r in table:
+        assert r["legacy_id_deprecated"] is (r["id"] in shared)
 
 
 def test_detector_ids_are_unique(table):

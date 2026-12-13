@@ -71,6 +71,8 @@ Legacy fields keep their names and values:
 
 - `aggregated_rule_ids` is unchanged for dashboards, scripts, and existing severity logic.
 - `canonical_rule_ids` is an empty string when no mapping is verified.
+- `scan_coverage.legacy_identifiers.deprecated` marks `AGT-001` and `SEC-002` as deprecated
+  finding labels (they are still valid suppression identifiers).
 - Runtime audits expose `matched_rule_ids`, `matched_detector_ids`, and
   `matched_canonical_rule_ids`.
 - Ignore pragmas may name a legacy ID, a detector ID, or a canonical rule. A legacy

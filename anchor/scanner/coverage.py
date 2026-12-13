@@ -31,13 +31,18 @@ def _detectors(engine: Any) -> list[dict[str, Any]]:
     except Exception:
         return []
     unique: Dict[str, dict[str, Any]] = {}
+    legacy_counts = Counter(
+        str(rule.get("legacy_rule_id") or rule.get("id") or "UNKNOWN") for rule in rules
+    )
     for rule in rules:
+        legacy_id = str(rule.get("legacy_rule_id") or rule.get("id") or "UNKNOWN")
         detector_id = str(rule.get("detector_id") or rule.get("id") or "UNKNOWN")
         unique[detector_id] = {
             # `id` keeps its legacy value (the pre-split rule identifier).
             "id": str(rule.get("id") or detector_id),
             "detector_id": detector_id,
             "canonical_rule_id": rule.get("rule_id"),
+            "legacy_id_deprecated": legacy_counts[legacy_id] > 1,
             "name": str(rule.get("name", "Unknown detector")),
             "layer": "native_code",
         }
@@ -146,6 +151,16 @@ def build_scan_coverage(
         "detectors_executed": {
             "native_code": native_detectors,
             "supplemental_text": supplemental_detectors,
+        },
+        "legacy_identifiers": {
+            "deprecated": sorted(
+                {d["id"] for d in native_detectors if d.get("legacy_id_deprecated")}
+            ),
+            "meaning": (
+                "Legacy identifiers emitted for report and pragma compatibility that are shared "
+                "by more than one detector. They remain valid during migration but do not identify "
+                "a single check; use detector_ids or canonical_rule_ids."
+            ),
         },
         "declared_rules": {
             "total": len(set(declared_rule_ids)),

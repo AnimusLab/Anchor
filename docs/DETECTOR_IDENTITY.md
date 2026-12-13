@@ -107,6 +107,9 @@ Reports carry all identities at once. Legacy fields keep their names and values:
   working.
 - `detector_ids` and `canonical_rule_ids` are new. `canonical_rule_ids` is an empty string
   when no mapping is verified.
+- `scan_coverage.legacy_identifiers.deprecated` lists legacy IDs shared by more than one
+  detector (`AGT-001`, `SEC-002`). `code_rules()` exposes the same marker as
+  `legacy_id_deprecated` per detector.
 - Runtime payload audits expose the same split as `matched_rule_ids` (legacy),
   `matched_detector_ids`, and `matched_canonical_rule_ids`.
 - `GET /v1/audit` responses include `matched_rule_ids`, `matched_detector_ids`, and

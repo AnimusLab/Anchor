@@ -53,6 +53,11 @@ def test_findings_carry_all_three_identities(tmp_path):
     assert [v["canonical_rule_ids"] for v in findings] == ["ETH-003", ""]
 
 
+def test_report_marks_shared_legacy_ids_deprecated(tmp_path):
+    _result, data = _check(tmp_path, BOTH_AGT)
+    assert data["scan_coverage"]["legacy_identifiers"]["deprecated"] == ["AGT-001", "SEC-002"]
+
+
 def test_legacy_id_still_suppresses_both_historical_meanings(tmp_path):
     result, data = _check(
         tmp_path,

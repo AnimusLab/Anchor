@@ -663,6 +663,14 @@ impl AnchorEngine {
             d.set_item("name", rule.name)?;
             d.set_item("pattern", rule.pattern)?;
             d.set_item("runtime", rule.runtime_message.is_some())?;
+            // A legacy identifier shared by several detectors no longer identifies
+            // one check; it stays valid for migration but is deprecated.
+            let shared = CODE_RULES
+                .iter()
+                .filter(|other| other.legacy_rule_id == rule.legacy_rule_id)
+                .count()
+                > 1;
+            d.set_item("legacy_id_deprecated", shared)?;
             out.append(d)?;
         }
         Ok(out)

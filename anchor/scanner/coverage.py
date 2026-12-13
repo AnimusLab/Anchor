@@ -23,17 +23,24 @@ def _all_file_extensions(root: str) -> Dict[str, int]:
     return dict(sorted(counts.items()))
 
 
-def _detectors(engine: Any) -> list[dict[str, str]]:
+def _detectors(engine: Any) -> list[dict[str, Any]]:
     if not hasattr(engine, "code_rules"):
         return []
     try:
         rules = engine.code_rules()
     except Exception:
         return []
-    unique = {}
+    unique: Dict[str, dict[str, Any]] = {}
     for rule in rules:
-        key = (str(rule.get("id", "UNKNOWN")), str(rule.get("name", "Unknown detector")))
-        unique[key] = {"id": key[0], "name": key[1], "layer": "native_code"}
+        detector_id = str(rule.get("detector_id") or rule.get("id") or "UNKNOWN")
+        unique[detector_id] = {
+            # `id` keeps its legacy value (the pre-split rule identifier).
+            "id": str(rule.get("id") or detector_id),
+            "detector_id": detector_id,
+            "canonical_rule_id": rule.get("rule_id"),
+            "name": str(rule.get("name", "Unknown detector")),
+            "layer": "native_code",
+        }
     return [unique[key] for key in sorted(unique)]
 
 
@@ -66,6 +73,8 @@ def build_scan_coverage(
     supplemental_detectors = [
         {
             "id": rule.rule_id,
+            "detector_id": rule.detector_id,
+            "canonical_rule_id": None,
             "name": rule.name,
             "layer": "supplemental_text",
             "extensions": sorted(rule.extensions) if rule.extensions else ["all readable text"],
@@ -73,7 +82,13 @@ def build_scan_coverage(
         for rule in RULES
         if rule.rule_id in {detector["id"] for detector in supplemental.get("detectors", [])}
     ]
-    active_rule_ids = {detector["id"] for detector in native_detectors}
+    # Count a declared rule as covered only by a verified canonical mapping (or a
+    # supplemental detector that declares the same canonical ID).
+    active_rule_ids = {
+        detector["canonical_rule_id"]
+        for detector in native_detectors
+        if detector.get("canonical_rule_id")
+    }
     active_rule_ids.update(rule.rule_id for rule in RULES)
     undeclared = sorted(set(declared_rule_ids) - active_rule_ids)
     native_unsupported_by_extension = dict(native_result.get("unsupported_files_by_extension", {}))

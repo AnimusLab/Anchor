@@ -34,6 +34,13 @@ compliant.
 The static scanner has a small set of real detectors (see `docs/IMPLEMENTATION_STATUS.md`). Most rules in
 `.anchor/` are policy text and do not fire yet.
 
+Each finding separates two identities: the implementation `detector_id` (what actually matched)
+and the verified canonical `canonical_rule_ids` (the signed governance rule, when one has been
+established). The legacy `aggregated_rule_ids` field is unchanged for existing scripts and
+pragmas. `# anchor: ignore` may name a legacy ID, a detector ID, or a canonical rule. See
+`docs/DETECTOR_IDENTITY.md` for the mappings, the deliberately unmapped detectors, and the
+migration policy.
+
 ## 2. Runtime layer
 
 ```python

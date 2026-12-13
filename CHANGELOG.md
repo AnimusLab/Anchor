@@ -2,7 +2,18 @@
 
 All notable changes to Anchor are documented here.
 
-## [Unreleased]
+## [6.1.4] - 2026-12-13
+
+### Added
+
+- Detector identity is separate from governance identity. Every Rust `CODE_RULES` entry has a unique `detector_id`; `rule_id` is only set for semantically verified canonical rules; `legacy_rule_id` keeps the identifier older reports and pragmas use.
+- Structured reports expose `detector_ids` and `canonical_rule_ids` alongside the unchanged `aggregated_rule_ids`; runtime payload audits expose `matched_detector_ids` and `matched_canonical_rule_ids`; `anchor check` shows detector and canonical identities separately.
+- Startup and test-time validation rejects duplicate detector IDs and unapproved duplicate canonical mappings.
+- `docs/DETECTOR_IDENTITY.md` documents the split, verified mappings, unmapped detectors, and the migration period.
+
+### Changed
+
+- `AGT-001` and `SEC-002` ambiguities are resolved in the implementation layer without renumbering public governance IDs or touching signed governance files or `GOVERNANCE.lock`. `AGT-001` transparency/oversight and `SEC-002` secret/poisoning now have distinct detector IDs. Legacy IDs remain valid for existing reports and pragmas; ignore pragmas may also name a detector ID or a verified canonical rule.
 
 ### Security
 
@@ -14,6 +25,7 @@ All notable changes to Anchor are documented here.
 
 - `anchor.runtime.deactivate()` restores patched SDK attributes instead of only clearing the active flag.
 - Native scan coverage names the supported files it could not read, rather than only reporting an aggregate count.
+- `anchor init` consent prompts and the POSIX PTY regression tests run in CI on Linux and macOS.
 
 ## [6.1.3] - 2026-12-09
 

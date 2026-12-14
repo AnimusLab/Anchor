@@ -100,6 +100,31 @@ detectors whose ID is not a declared rule.
 Taint is tracked within one function. A value returned by a helper and passed to a
 sink elsewhere is not followed; the pattern detectors still cover that case.
 
+## Runtime decision checks
+
+These checks run at the governed decision point (via `@anchor.enforce` or `DecisionPolicy.evaluate`). They require the decision to carry specific facts; a missing fact is a finding, not a pass.
+
+| Check | Rule | Severity | Requires |
+|---|---|---|---|
+| adverse_action_reasons | CFPB-001 | blocker | an adverse decision carries specific reasons (outcome=adverse + reason_code + feature_attribution) |
+| algorithmic_complexity | CFPB-002 | blocker | the decision provides specific reasons even for complex models (reason_code + feature_attribution required) |
+| prohibited_basis | CFPB-003 | blocker | the decision does not rely on prohibited basis attributes (race, gender, age, etc.) |
+| explainability | ETH-002 | blocker | the decision carries reason_code and a numeric feature_attribution |
+| human_oversight | ETH-003 | blocker | a named human approved this decision (human_approved + approver) |
+| record_keeping | EU-ART12 | blocker | a decision-audit chain is active, so the decision is recorded (logged) |
+| model_traceability | FCA-002 | warning | the decision names the provider and model_version that produced it |
+| senior_manager_accountability | FCA-003 | blocker | a named senior manager is accountable for this AI-assisted decision |
+| consumer_duty | FCA-005 | error | the decision includes a consumer_outcome assessment for retail customers |
+| ai_liability_safeguards | RBI-008 | blocker | the AI system has documented safeguards before liability is assumed |
+| product_approval | RBI-017 | blocker | this AI feature has passed the product approval process |
+| cybersecurity_measures | RBI-019 | blocker | AI-specific cybersecurity controls are in place for this decision |
+| senior_management_oversight | SEBI-001 | error | a designated senior manager is responsible for this AI/ML model decision |
+| no_discriminatory_outputs | SEBI-008 | warning | the decision output is checked for fairness across protected groups |
+| third_party_vendor_accountability | SEBI-010 | blocker | third-party AI vendor liability is not transferred; contract holds vendor accountable |
+| ai_washing | USSEC-002 | blocker | AI capability claims in this decision are substantiated and not misleading |
+| fiduciary_obligation | USSEC-003 | blocker | AI-driven investment advice meets fiduciary duty standards |
+| model_risk_audit_trail | USSEC-004 | blocker | trading system decisions from AI have a complete audit trail |
+
 ## Declared without a detector
 
 - **CFPB_Regulations.anchor** (7): CFPB-001, CFPB-002, CFPB-003, CFPB-004, CFPB-005, CFPB-006, CFPB-007

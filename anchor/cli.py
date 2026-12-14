@@ -250,27 +250,9 @@ _SEVERITY_RANK = {"info": 0, "warning": 1, "error": 2, "blocker": 3}
 @functools.lru_cache(maxsize=1)
 def _declared_rule_severities() -> Dict[str, str]:
     """Map rule id -> severity declared in the packaged governance rule files (read-only)."""
-    import yaml
+    from anchor.core.declared import declared_rule_severities
 
-    declared: Dict[str, str] = {}
-    gov_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "governance")
-    for dirpath, _dirs, files in os.walk(gov_dir):
-        for fname in sorted(files):
-            if not fname.endswith(".anchor"):
-                continue
-            try:
-                with open(os.path.join(dirpath, fname), "r", encoding="utf-8") as fh:
-                    data = yaml.safe_load(fh)
-            except Exception:
-                continue
-            rules = data.get("rules") if isinstance(data, dict) else None
-            for rule in rules or []:
-                if not isinstance(rule, dict) or not rule.get("id"):
-                    continue
-                sev = str(rule.get("severity", "")).lower()
-                if sev in _SEVERITY_RANK:
-                    declared.setdefault(str(rule["id"]), sev)
-    return declared
+    return declared_rule_severities()
 
 
 def _effective_severity(violation: Dict[str, Any]) -> str:
@@ -759,9 +741,21 @@ def _governance_status():
     is_flag=True,
     help="Exit non-zero if a supported file cannot be read or the filesystem walk reports errors.",
 )
+@click.option(
+    "--require-attestations",
+    is_flag=False,
+    flag_value="__required_file__",
+    default=None,
+    metavar="[RULES]",
+    help=(
+        "Fail closed when a declared rule has no valid signed attestation. "
+        "Without a value, read .anchor/attestations/required.txt; or pass a "
+        "comma-separated list of rule IDs."
+    ),
+)
 
 @click.pass_context
-def check(ctx, paths, fmt, severity, model, metadata, context, strict_scan):
+def check(ctx, paths, fmt, severity, model, metadata, context, strict_scan, require_attestations):
     """Universal enforcement command for code, models, and architectural drift."""
     if ctx.invoked_subcommand is not None:
         return
@@ -873,6 +867,28 @@ def check(ctx, paths, fmt, severity, model, metadata, context, strict_scan):
     if governance_drift:
         audit_report["governance_drift"] = governance_drift
 
+    attestation_status = None
+    if require_attestations is not None:
+        from anchor.attestations import DEFAULT_STORE, attestation_report, required_rules
+
+        if require_attestations == "__required_file__":
+            required_ids = required_rules()
+            source = str(DEFAULT_STORE / "required.txt")
+        else:
+            required_ids = [r.strip() for r in require_attestations.split(",") if r.strip()]
+            source = "--require-attestations"
+        if not required_ids:
+            click.secho(
+                f"No attestation requirements found ({source}); an empty requirement list is "
+                "not a passed attestation gate.",
+                fg="red",
+                err=True,
+            )
+            sys.exit(2)
+        attestation_status = attestation_report(required_ids)
+        attestation_status["source"] = source
+        audit_report["attestations"] = attestation_status
+
     json_path = os.path.join(reports_dir, "governance_report.json")
     md_path = os.path.join(reports_dir, "governance_audit.md")
     txt_violations_path = os.path.join(violations_dir, "governance_violations.txt")
@@ -922,6 +938,19 @@ def check(ctx, paths, fmt, severity, model, metadata, context, strict_scan):
         for item in scan_coverage["checks_not_run_by_this_command"]:
             f.write(f"- {item}\n")
         f.write("\n")
+
+        if attestation_status is not None:
+            f.write("## Required Attestations\n\n")
+            f.write(f"- Source: `{attestation_status['source']}`\n")
+            f.write(f"- Valid: {attestation_status['valid_count']} of {attestation_status['required_count']}\n\n")
+            for row in attestation_status["rules"]:
+                if row["status"] == "valid":
+                    f.write(f"- `{row['rule_id']}` valid until {row.get('expires_at')} "
+                            f"(owner: {row.get('owner')}; evidence: {row.get('evidence')})\n")
+                else:
+                    f.write(f"- `{row['rule_id']}` {row['status']}: "
+                            + "; ".join(row.get("problems") or []) + "\n")
+            f.write("\n")
 
         if filtered_violations:
             f.write("## Code Violations\n\n")
@@ -1000,6 +1029,8 @@ def check(ctx, paths, fmt, severity, model, metadata, context, strict_scan):
             sys.exit(2)
         if strict_scan and scan_incomplete:
             sys.exit(2)
+        if attestation_status is not None and not attestation_status["ok"]:
+            sys.exit(2)
         if not is_compliant:
             sys.exit(1)
         return
@@ -1055,6 +1086,17 @@ def check(ctx, paths, fmt, severity, model, metadata, context, strict_scan):
         click.secho(f"  [!] SCAN INCOMPLETE: {'; '.join(scan_gaps)}.", fg="yellow", bold=True)
         click.echo("      Those supported files were not inspected; see the report's unreadable path sample.")
 
+    if attestation_status is not None:
+        click.echo("  Required attestations: "
+                   f"{attestation_status['valid_count']}/{attestation_status['required_count']} valid "
+                   f"({attestation_status['source']})")
+        for row in attestation_status["rules"]:
+            if row["status"] == "valid":
+                click.secho(f"    ✓ {row['rule_id']} valid until {row.get('expires_at')}", fg="green")
+            else:
+                click.secho(f"    ✗ {row['rule_id']} {row['status']}: "
+                            + "; ".join(row.get("problems") or []), fg="red")
+
     click.echo("=" * 70)
     verdict_str = "NO FINDINGS IN EXECUTED CHECKS (not a security assurance)." if is_compliant else "FINDINGS PRESENT - see findings above."
     click.secho(f"VERDICT: {verdict_str}", fg="green" if is_compliant else "red", bold=True)
@@ -1089,8 +1131,147 @@ def check(ctx, paths, fmt, severity, model, metadata, context, strict_scan):
         sys.exit(2)
     if strict_scan and scan_incomplete:
         sys.exit(2)
+    if attestation_status is not None and not attestation_status["ok"]:
+        sys.exit(2)
     if not is_compliant:
         sys.exit(1)
+
+@cli.group("attest")
+def attest_group():
+    """Signed attestations for declared rules that source code cannot evidence.
+
+    An attestation names a declared rule, an accountable owner, an evidence
+    reference and a hard expiry. `anchor check --require-attestations` fails
+    closed when one is missing, expired or unsigned.
+    """
+
+
+@attest_group.command("create")
+@click.option("--rule", "rule_id", required=True, help="Declared rule ID, e.g. RBI-014.")
+@click.option("--owner", required=True, help="Accountable person or role.")
+@click.option("--evidence", required=True, help="Path, URL or document reference.")
+@click.option("--expires", required=True, help="Expiry date (YYYY-MM-DD) or ISO datetime.")
+@click.option("--note", default="", help="Optional context.")
+@click.option("--store", default=None, help="Attestation store (default .anchor/attestations).")
+def attest_create(rule_id, owner, evidence, expires, note, store):
+    """Create a signed attestation for one declared rule."""
+    from pathlib import Path
+
+    from anchor.attestations import DEFAULT_STORE, AttestationError, create_record, write_record
+
+    try:
+        record = create_record(
+            rule_id=rule_id,
+            owner=owner,
+            evidence=evidence,
+            expires=expires,
+            note=note,
+            store=Path(store) if store else DEFAULT_STORE,
+        )
+    except AttestationError as exc:
+        click.secho(f"Attestation rejected: {exc}", fg="red", err=True)
+        sys.exit(2)
+    path = write_record(record, Path(store) if store else DEFAULT_STORE)
+    click.echo(f"Wrote {path}")
+    click.echo(f"  rule:    {record['rule_id']}")
+    click.echo(f"  owner:   {record['owner']}")
+    click.echo(f"  expires: {record['expires_at']}")
+    click.echo(f"  key:     {record['key_id']}")
+    click.echo("Commit the record. Keep the signing key out of the repository.")
+
+
+@attest_group.command("list")
+@click.option("--format", "fmt", type=click.Choice(["human", "json"]), default="human")
+@click.option("--store", default=None, help="Attestation store (default .anchor/attestations).")
+def attest_list(fmt, store):
+    """List attestation records and whether each one verifies."""
+    from pathlib import Path
+
+    from anchor.attestations import DEFAULT_STORE, load_records, verify_record
+
+    store_path = Path(store) if store else DEFAULT_STORE
+    rows = [
+        {"record": record, "problems": verify_record(record)}
+        for record in load_records(store_path)
+    ]
+    if fmt == "json":
+        click.echo(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        click.echo(f"No attestation records in {store_path}.")
+        return
+    for row in rows:
+        record = row["record"]
+        status = "valid" if not row["problems"] else "INVALID"
+        click.echo(f"{record.get('rule_id')}  {status}  owner={record.get('owner')}  "
+                   f"expires={record.get('expires_at')}")
+        for problem in row["problems"]:
+            click.secho(f"    - {problem}", fg="red")
+
+
+@attest_group.command("require")
+@click.argument("rules", nargs=-1, required=True)
+@click.option("--store", default=None, help="Attestation store (default .anchor/attestations).")
+def attest_require(rules, store):
+    """Add declared rule IDs to required.txt (merged, not replaced)."""
+    from pathlib import Path
+
+    from anchor.attestations import DEFAULT_STORE, REQUIRED_FILE, required_rules
+    from anchor.core.declared import declared_rules
+
+    declared = declared_rules()
+    unknown = [rule for rule in rules if rule not in declared]
+    if unknown:
+        click.secho(
+            "Not declared in anchor/governance: " + ", ".join(unknown), fg="red", err=True
+        )
+        sys.exit(2)
+    store_path = Path(store) if store else DEFAULT_STORE
+    store_path.mkdir(parents=True, exist_ok=True)
+    existing = required_rules(store_path)
+    merged = existing + [rule for rule in rules if rule not in existing]
+    (store_path / REQUIRED_FILE).write_text(
+        "# Declared rules this project requires a signed attestation for.\n"
+        + "\n".join(merged) + "\n",
+        encoding="utf-8",
+    )
+    click.echo(f"Required attestations ({len(merged)}): {', '.join(merged)}")
+
+
+@attest_group.command("verify")
+@click.option("--require", "required_ids", default=None,
+              help="Comma-separated rule IDs; default .anchor/attestations/required.txt.")
+@click.option("--store", default=None, help="Attestation store (default .anchor/attestations).")
+def attest_verify(required_ids, store):
+    """Verify every required attestation; exit 2 if any is not valid."""
+    from pathlib import Path
+
+    from anchor.attestations import DEFAULT_STORE, attestation_report, required_rules
+
+    store_path = Path(store) if store else DEFAULT_STORE
+    required = (
+        [r.strip() for r in required_ids.split(",") if r.strip()]
+        if required_ids
+        else required_rules(store_path)
+    )
+    if not required:
+        click.secho(
+            "No required rules: pass --require or add IDs with `anchor attest require`.",
+            fg="red",
+            err=True,
+        )
+        sys.exit(2)
+    report = attestation_report(required, store_path)
+    for row in report["rules"]:
+        if row["status"] == "valid":
+            click.secho(f"✓ {row['rule_id']} until {row.get('expires_at')}", fg="green")
+        else:
+            click.secho(f"✗ {row['rule_id']} {row['status']}: "
+                        + "; ".join(row.get("problems") or []), fg="red")
+    click.echo(f"{report['valid_count']}/{report['required_count']} valid")
+    if not report["ok"]:
+        sys.exit(2)
+
 
 @cli.command("verify-sync")
 @click.option("--fix", is_flag=True, help="Overwrite mismatched copies with the packaged catalog.")

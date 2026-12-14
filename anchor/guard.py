@@ -11,10 +11,11 @@ import inspect
 import json
 import logging
 import re
-from typing import Callable, Any, Dict, List, Optional, Tuple, Union
+from typing import Callable, Any, Dict, Iterable, List, Optional, Tuple, Union
 import os
 import warnings
 from anchor.core.telemetry import SpokeTelemetryClient
+from anchor.decision_policy import DecisionPolicy
 from anchor.ledger import dac
 from anchor.structured import STRUCTURED_RULES, Finding, check_authorization, validate_structured
 
@@ -245,6 +246,10 @@ def enforce(
     domain: str = "statutory_compliance",
     structured: bool = False,
     authorize_amount: Optional[Tuple[str, Union[str, int, float]]] = None,
+    decision_checks: Optional[Iterable[str]] = None,
+    attestations: Optional[Iterable[str]] = None,
+    attestation_store: Optional[str] = None,
+    decision_policy: Optional[DecisionPolicy] = None,
 ):
     """
     Statutory Policy Enforcement Decorator (EU AI Act Art 14/50 & RBI Governance).
@@ -265,8 +270,22 @@ def enforce(
         @anchor.enforce(authorize_amount=("amount", 7_800_000))
         def pay(amount: float): ...
 
+        # Runtime decision governance: a credit decision requires a named human approver,
+        # an active decision-audit chain, and a signed attestation that the board-approved
+        # AI policy exists (ETH-003, EU-ART12, RBI-014).
+        @anchor.enforce(
+            domain="credit",
+            decision_checks=["human_oversight", "record_keeping"],
+            attestations=["RBI-014"],
+        )
+        def decide(applicant, human_approved, approver):
+            return {"outcome": "adverse", "reason_code": "DTI_HIGH",
+                    "feature_attribution": {"dti": -0.42}, "human_approved": human_approved,
+                    "approver": approver}
+
     NOTE: ``human_in_the_loop`` and ``max_risk_threshold`` are accepted for backward
     compatibility but are NOT enforced in this release; a warning is issued when they are set.
+    Use ``decision_checks=["human_oversight"]`` for enforced human oversight.
     """
     if callable(disclosure):
         # Bare `@enforce` (no parentheses): apply the defaults rather than returning the decorator.
@@ -276,6 +295,21 @@ def enforce(
         warnings.warn(
             "anchor.enforce: human_in_the_loop and max_risk_threshold are not enforced in this release.",
             stacklevel=2,
+        )
+
+    if decision_policy is not None and (decision_checks or attestations):
+        raise ValueError("pass decision_policy or decision_checks/attestations, not both")
+
+    policy = decision_policy
+    if policy is None and (decision_checks or attestations):
+        from pathlib import Path
+
+        from anchor.attestations import DEFAULT_STORE
+
+        policy = DecisionPolicy(
+            checks=decision_checks or (),
+            attestations=attestations or (),
+            store=Path(attestation_store) if attestation_store else DEFAULT_STORE,
         )
 
     def _pre(func: Callable[..., Any], args: tuple, kwargs: Dict[str, Any]) -> str:
@@ -292,12 +326,22 @@ def enforce(
             raise PermissionError("Anchor Invariant Breach")
         return payload_str
 
-    def _post(func: Callable[..., Any], payload_str: str, result: Any) -> Any:
+    def _post(func: Callable[..., Any], payload_str: str, result: Any,
+              kwargs: Dict[str, Any]) -> Any:
         decision = None
         if structured:
             decision, findings = validate_structured(result)
             if findings:
                 _block(findings, func, domain, payload_str)
+        if policy is not None:
+            facts: Dict[str, Any] = dict(kwargs)
+            if isinstance(result, dict):
+                facts.update(result)
+            if isinstance(decision, dict):
+                facts.update(decision)
+            outcome = policy.evaluate(facts)
+            if not outcome.ok:
+                _block(outcome.findings, func, domain, payload_str)
         result = _attach_disclosure(result, disclosure)
         _record(func, domain, payload_str, result, "COMPLIANT", [], decision)
         return result
@@ -307,13 +351,13 @@ def enforce(
             @functools.wraps(func)
             async def async_wrapper(*args, **kwargs) -> Any:
                 payload_str = _pre(func, args, kwargs)
-                return _post(func, payload_str, await func(*args, **kwargs))
+                return _post(func, payload_str, await func(*args, **kwargs), kwargs)
             return async_wrapper
         else:
             @functools.wraps(func)
             def sync_wrapper(*args, **kwargs) -> Any:
                 payload_str = _pre(func, args, kwargs)
-                return _post(func, payload_str, func(*args, **kwargs))
+                return _post(func, payload_str, func(*args, **kwargs), kwargs)
             return sync_wrapper
 
     return decorator

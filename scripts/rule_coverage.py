@@ -96,6 +96,12 @@ def semantic_rules():
     return list(RULES)
 
 
+def decision_check_rules():
+    from anchor.decision_policy import DECISION_CHECKS
+
+    return list(DECISION_CHECKS.values())
+
+
 def render() -> str:
     dec, (det, unmapped) = declared(), detectors()
     covered = sorted(r for r in dec if r in det)
@@ -148,6 +154,19 @@ def render() -> str:
         "",
         "Taint is tracked within one function. A value returned by a helper and passed to a",
         "sink elsewhere is not followed; the pattern detectors still cover that case.",
+        "",
+        "## Runtime decision checks",
+        "",
+        "These checks run at the governed decision point (via `@anchor.enforce` or "
+        "`DecisionPolicy.evaluate`). They require the decision to carry specific facts; "
+        "a missing fact is a finding, not a pass.",
+        "",
+        "| Check | Rule | Severity | Requires |",
+        "|---|---|---|---|",
+        *[
+            f"| {check.key} | {check.rule_id} | {check.severity} | {check.description} |"
+            for check in sorted(decision_check_rules(), key=lambda c: c.rule_id)
+        ],
         "",
         "## Declared without a detector",
         "",

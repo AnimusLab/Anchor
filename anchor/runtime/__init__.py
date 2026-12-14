@@ -149,12 +149,12 @@ def deactivate() -> None:
     if not _active:
         return
 
+    from anchor.runtime.interceptors.framework import deactivate_framework_patches
     from anchor.runtime.interceptors.http_backstop import deactivate_backstop
+
+    deactivate_framework_patches()
     deactivate_backstop()
 
-    # Note: wrapt patches cannot be trivially undone without storing originals.
-    # We clear the active flag; re-importing the SDK would restore originals.
-    # For production, process restart is the clean deactivation path.
     _active = False
     logger.info("[Anchor] Runtime deactivated.")
 

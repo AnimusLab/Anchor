@@ -61,6 +61,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Run Rust unit tests
+        run: cargo test --lib
+
       - name: Build wheel
         run: |
           python -m pip install --upgrade pip maturin

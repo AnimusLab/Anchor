@@ -30,6 +30,11 @@ class SupplementalRule:
     extensions: Optional[FrozenSet[str]] = None      # None = every text file
     skip_if_engine_reported: FrozenSet[str] = frozenset()
 
+    @property
+    def detector_id(self) -> str:
+        """Implementation identity, distinct from any governance rule mapping."""
+        return f"TEXT-{self.rule_id}"
+
 
 _PY = frozenset({".py", ".pyi", ".ipynb"})
 _JS = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".html", ".htm", ".vue", ".svelte"})
@@ -38,7 +43,9 @@ RULES: Tuple[SupplementalRule, ...] = (
     SupplementalRule(
         "SEC-020", "Hardcoded AWS Access Key ID", "blocker", "OWASP-LLM06",
         re.compile(r"\b(?:AKIA|ASIA)(?![0-9A-Z]*EXAMPLE)[0-9A-Z]{16}\b"),
-        skip_if_engine_reported=frozenset({"SEC-002"}),
+        # CODE-SEC-002-SECRET is the precise detector; SEC-002 is the legacy ID it
+        # emitted before the split, kept so older engines/reports still deduplicate.
+        skip_if_engine_reported=frozenset({"CODE-SEC-002-SECRET", "SEC-002"}),
     ),
     SupplementalRule(
         "SEC-021", "Hardcoded Provider or VCS Token", "blocker", "OWASP-LLM06",
@@ -48,7 +55,7 @@ RULES: Tuple[SupplementalRule, ...] = (
             r"|\bxox[abprs]-[A-Za-z0-9-]{10,}"
             r"|\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{32,}"
         ),
-        skip_if_engine_reported=frozenset({"SEC-002"}),
+        skip_if_engine_reported=frozenset({"CODE-SEC-002-SECRET", "SEC-002"}),
     ),
     SupplementalRule(
         "SEC-022", "Private Key Material in Source", "blocker", "OWASP-LLM06",
@@ -99,8 +106,17 @@ def scan_supplemental(
     engine_rules: Dict[Tuple[str, int], Set[str]] = {}
     for v in engine_violations:
         key = (os.path.realpath(v.get("file", "")), int(v.get("line", 0) or 0))
-        engine_rules.setdefault(key, set()).update(
+        reported = engine_rules.setdefault(key, set())
+        # Accept legacy, detector, and canonical identities so a supplemental
+        # detector can target the implementation it duplicates.
+        reported.update(
             r.strip().upper() for r in str(v.get("aggregated_rule_ids", "")).split(",") if r.strip()
+        )
+        reported.update(
+            r.strip().upper() for r in str(v.get("detector_ids", "")).split(",") if r.strip()
+        )
+        reported.update(
+            r.strip().upper() for r in str(v.get("canonical_rule_ids", "")).split(",") if r.strip()
         )
 
     findings: List[dict] = []
@@ -137,7 +153,10 @@ def scan_supplemental(
                         "line": line_no,
                         "line_content": line.strip()[:200],
                         "name": rule.name,
+                        # Legacy identifier used by pragmas and older reports.
                         "aggregated_rule_ids": rule.rule_id,
+                        "detector_ids": rule.detector_id,
+                        "canonical_rule_ids": "",
                         "statutory_references": rule.statutes,
                         "severity": rule.severity,
                     })
@@ -149,6 +168,8 @@ def scan_supplemental(
         executed_detectors = [
             {
                 "id": rule.rule_id,
+                "detector_id": rule.detector_id,
+                "canonical_rule_id": None,
                 "name": rule.name,
                 "extensions": sorted(rule.extensions) if rule.extensions else ["all readable text"],
             }

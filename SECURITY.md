@@ -2,8 +2,10 @@
 
 ## Supported versions
 
-Only the latest 6.0.x release of `anchor-audit` receives security fixes. Please upgrade before reporting
-(`pip install --upgrade anchor-audit`). Versions 6.0.2 to 6.0.4 contain known fail-open behaviour fixed in later releases.
+Only the latest 6.1.x release of `anchor-audit` receives security fixes. Please upgrade before reporting
+(`pip install --upgrade anchor-audit`). Versions 6.0.2 to 6.0.4 contain known fail-open behaviour fixed in
+later releases; 6.1.2 and earlier `anchor init` releases also printed each consent question twice. That is
+fixed in 6.1.3 and later.
 
 ## Reporting a vulnerability
 

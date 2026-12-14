@@ -178,3 +178,115 @@ def test_ingest_payload_lets_a_hub_verify_the_hash_without_reserializing(chain):
     assert '"dti":1.0' in payload["canonical_body"]
     with pytest.raises(ValueError):
         _entry(1).ingest_payload("proj")
+
+
+# --- audit modes -----------------------------------------------------------------
+
+def test_audit_mode_precedence(monkeypatch):
+    for name in (
+        "ANCHOR_DAC_MODE",
+        "ANCHOR_DAC_REQUIRED",
+        "ANCHOR_DAC_STRICT",
+        "ANCHOR_DAC_DURABLE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    assert dac.audit_mode() == "optional"
+    monkeypatch.setenv("ANCHOR_DAC_DURABLE", "1")
+    assert dac.audit_mode() == "durable"
+    monkeypatch.setenv("ANCHOR_DAC_REQUIRED", "true")
+    assert dac.audit_mode() == "required"
+    monkeypatch.setenv("ANCHOR_DAC_MODE", "optional")
+    assert dac.audit_mode() == "optional"
+
+
+def test_durable_append_calls_fsync(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(os, "fsync", lambda fd: calls.append(fd))
+
+    chain = DecisionAuditChain(tmp_path / "dac.jsonl", key=KEY, durable=True)
+    chain.append(_entry(0))
+
+    assert len(calls) == 1
+    assert chain.verify().ok
+
+
+def test_non_durable_append_does_not_fsync(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(os, "fsync", lambda fd: calls.append(fd))
+
+    chain = DecisionAuditChain(tmp_path / "dac.jsonl", key=KEY, durable=False)
+    chain.append(_entry(0))
+
+    assert calls == []
+    assert chain.verify().ok
+
+
+def test_required_mode_refuses_to_continue_unaudited(monkeypatch):
+    import importlib
+
+    guard_module = importlib.import_module("anchor.guard")
+
+    class BrokenChain:
+        def append(self, entry):
+            raise OSError("disk full")
+
+    monkeypatch.setattr(dac, "default_chain", lambda: BrokenChain())
+    monkeypatch.setenv("ANCHOR_DAC_MODE", "required")
+
+    with pytest.raises(RuntimeError, match="refusing to continue unaudited"):
+        guard_module._record(lambda: None, "credit", "{}", "ok", "COMPLIANT", [])
+
+
+def test_optional_mode_logs_and_continues_when_append_fails(monkeypatch, caplog):
+    import importlib
+
+    guard_module = importlib.import_module("anchor.guard")
+
+    class BrokenChain:
+        def append(self, entry):
+            raise OSError("disk full")
+
+    monkeypatch.delenv("ANCHOR_DAC_MODE", raising=False)
+    monkeypatch.delenv("ANCHOR_DAC_STRICT", raising=False)
+    monkeypatch.delenv("ANCHOR_DAC_REQUIRED", raising=False)
+    monkeypatch.setattr(dac, "default_chain", lambda: BrokenChain())
+
+    with caplog.at_level("WARNING"):
+        guard_module._record(lambda: None, "credit", "{}", "ok", "COMPLIANT", [])
+
+    assert "Decision Audit Chain write failed" in caplog.text
+
+
+def test_concurrent_process_appends_stay_consistent(tmp_path):
+    import subprocess
+    import sys
+    import textwrap
+
+    path = tmp_path / "dac.jsonl"
+    script = textwrap.dedent(
+        """
+        import sys
+        from anchor.ledger.dac import DecisionAuditChain, new_entry
+
+        chain = DecisionAuditChain(sys.argv[1], key=b"unit-test-key")
+        for i in range(10):
+            chain.append(new_entry(
+                function=f"p{sys.argv[2]}.f{i}", jurisdiction="credit",
+                status="COMPLIANT", input_text="in", output_text="out",
+                rules_evaluated=["SEC-001"], rule_hits=[],
+            ))
+        """
+    )
+    repo_root = str(__import__("pathlib").Path(__file__).resolve().parents[2])
+    env = dict(os.environ, PYTHONPATH=repo_root + os.pathsep + os.environ.get("PYTHONPATH", ""))
+
+    procs = [
+        subprocess.Popen([sys.executable, "-c", script, str(path), str(n)], env=env)
+        for n in range(4)
+    ]
+    assert [proc.wait(timeout=120) for proc in procs] == [0, 0, 0, 0]
+
+    chain = DecisionAuditChain(path, key=KEY)
+    result = chain.verify()
+    assert result.ok and result.entries == 40

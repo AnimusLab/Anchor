@@ -336,8 +336,9 @@ pip install "git+https://github.com/AnimusLab/Anchor.git@v6.1.2"
 | `c165aa0` | Decision Audit Chain, Structured Mode, authorization check, benchmark harness |
 | `ea1623d` | Static ETH-001/OPS-001 detectors, Windows DAC test fix, version 6.1.2 |
 | `c23ea0b` | 6.1.2 changelog; shipped features separated from known gaps |
+| `ea26610` | 6.1.2 release notes |
 
-Tag: `v6.1.2` (annotated) → `c23ea0b`
+Tag: `v6.1.2` (annotated) → `ea26610`
 
 ---
 

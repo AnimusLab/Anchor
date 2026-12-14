@@ -244,7 +244,7 @@ def enforce(
     max_risk_threshold: float = 5.0,
     domain: str = "statutory_compliance",
     structured: bool = False,
-    authorize_amount: Optional[Tuple[str, str]] = None,
+    authorize_amount: Optional[Tuple[str, Union[str, int, float]]] = None,
 ):
     """
     Statutory Policy Enforcement Decorator (EU AI Act Art 14/50 & RBI Governance).
@@ -260,10 +260,10 @@ def enforce(
         def decide(applicant: dict) -> dict:
             return {"reason_code": "DTI_HIGH", "feature_attribution": {"dti": -0.42}}
 
-        # Authorization record for a payment: the call must carry the amount and its authorized
-        # limit, and the amount may not exceed it (AUT-001/002).
-        @anchor.enforce(authorize_amount=("amount", "authorized_max"))
-        def pay(amount: float, authorized_max: float): ...
+        # Authorization for a payment: the amount comes from the call, the limit is a
+        # trusted constant or registered name, and the amount may not exceed it (AUT-001/002).
+        @anchor.enforce(authorize_amount=("amount", 7_800_000))
+        def pay(amount: float): ...
 
     NOTE: ``human_in_the_loop`` and ``max_risk_threshold`` are accepted for backward
     compatibility but are NOT enforced in this release; a warning is issued when they are set.

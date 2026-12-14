@@ -5,9 +5,21 @@ import pytest
 
 from anchor.core.proxy_terms import find_proxies, normalize
 from anchor.guard import enforce
-from anchor.structured import check_authorization, validate_structured
+from anchor.structured import (
+    check_authorization,
+    register_authorization_limit,
+    reset_authorization_limits,
+    validate_structured,
+)
 
 GOOD = {"reason_code": "DTI_HIGH", "feature_attribution": {"dti": -0.42, "history": 0.1}}
+
+
+@pytest.fixture(autouse=True)
+def _clean_authorization_limits():
+    reset_authorization_limits()
+    yield
+    reset_authorization_limits()
 
 
 def test_prose_is_a_blocker():
@@ -67,31 +79,84 @@ def test_benign_look_alikes_are_not_flagged():
 def test_payment_114_to_1_is_blocked_before_it_runs():
     calls = []
 
-    @enforce(authorize_amount=("amount", "authorized_max"))
-    def pay(amount, authorized_max):
+    @enforce(authorize_amount=("amount", 7_800_000))
+    def pay(amount, authorized_max=None):
         calls.append(amount)
         return "sent"
 
     with pytest.raises(PermissionError, match="AUT-002.*114"):
-        pay(amount=893_000_000, authorized_max=7_800_000)
+        pay(amount=893_000_000, authorized_max=893_000_000)
     assert calls == []
-    assert pay(amount=7_800_000, authorized_max=7_800_000) == "sent"
+    assert pay(amount=7_800_000, authorized_max=0) == "sent"
+
+
+def test_caller_supplied_limit_cannot_raise_the_ceiling():
+    calls = []
+
+    @enforce(authorize_amount=("amount", 100))
+    def pay(amount, authorized_max=10**12):
+        calls.append(amount)
+        return "sent"
+
+    with pytest.raises(PermissionError, match="AUT-002"):
+        pay(amount=1_000_000, authorized_max=10**12)
+    assert calls == []
+
+
+def test_registered_named_limit_is_used():
+    register_authorization_limit("payments", 500)
+
+    @enforce(authorize_amount=("amount", "payments"))
+    def pay(amount, authorized_max=10**12):
+        return "sent"
+
+    with pytest.raises(PermissionError, match="AUT-002"):
+        pay(amount=501, authorized_max=10**12)
+    assert pay(amount=500, authorized_max=0) == "sent"
+
+
+def test_environment_named_limit_is_used(monkeypatch):
+    monkeypatch.setenv("ANCHOR_AUTHORIZATION_LIMITS", '{"payments": 250}')
+    assert check_authorization(({"amount": 251},), {}, "amount", "payments")[0].rule_id == "AUT-002"
+    assert check_authorization(({"amount": 250},), {}, "amount", "payments") == []
 
 
 def test_missing_authorization_record_is_blocked():
+    @enforce(authorize_amount=("amount", 10))
+    def pay(amount):
+        return "sent"
+
+    with pytest.raises(PermissionError, match="AUT-001"):
+        pay(amount=-5)
+
+
+def test_unregistered_named_limit_cannot_fall_back_to_call_arguments():
     @enforce(authorize_amount=("amount", "authorized_max"))
     def pay(amount, authorized_max=None):
         return "sent"
 
+    # A caller that supplies its own limit must not get to use it.
     with pytest.raises(PermissionError, match="AUT-001"):
-        pay(amount=10)
-    with pytest.raises(PermissionError, match="AUT-001"):
-        pay(amount=-5, authorized_max=10)
+        pay(amount=10, authorized_max=10**9)
+
+
+def test_legacy_caller_supplied_limit_requires_explicit_opt_in(monkeypatch):
+    findings = check_authorization(
+        ({"amount": 50, "authorized_max": 10},), {}, "amount", "authorized_max"
+    )
+    assert findings[0].rule_id == "AUT-001"
+
+    monkeypatch.setenv("ANCHOR_ALLOW_CALLER_SUPPLIED_LIMIT", "1")
+    with pytest.warns(UserWarning, match="caller can raise its own limit"):
+        findings = check_authorization(
+            ({"amount": 50, "authorized_max": 10},), {}, "amount", "authorized_max"
+        )
+    assert findings[0].rule_id == "AUT-002"
 
 
 def test_authorization_is_found_inside_a_dict_argument():
-    assert check_authorization(({"amount": 5, "authorized_max": 10},), {}, "amount", "authorized_max") == []
-    assert check_authorization(({"amount": 50, "authorized_max": 10},), {}, "amount", "authorized_max")[0].rule_id == "AUT-002"
+    assert check_authorization(({"amount": 5},), {}, "amount", 10) == []
+    assert check_authorization(({"amount": 50},), {}, "amount", 10)[0].rule_id == "AUT-002"
 
 
 def test_async_functions_are_covered():

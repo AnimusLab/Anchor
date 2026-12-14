@@ -5,7 +5,7 @@
 [![PyPI Version](https://img.shields.io/pypi/v/anchor-audit.svg)](https://pypi.org/project/anchor-audit/)
 [![License](https://img.shields.io/github/license/AnimusLab/Anchor.svg)](https://github.com/AnimusLab/Anchor)
 
-**Current release: 6.1.3** · Python 3.10–3.14
+**Current release: 6.1.4** · Python 3.10–3.14
 
 Anchor is a high-performance, dual-language (Rust/Python) infrastructure library designed to enforce strict regulatory invariants, architectural boundaries, and safety safeguards around autonomous AI agents and LLM application pipelines in real-time. 
 
@@ -18,7 +18,7 @@ By executing compiled Abstract Syntax Tree (AST) query matchers and single-pass 
 - **Fast static scanning**: Rust backend engine utilizing parallel directory walking via `rayon` and memory-mapped files (`memmap2`).
 - **Zero-Copy Memory Boundaries**: Leverages PyO3 zero-copy buffer bridges to consume incoming network data frames straight from host ASGI server pools (like FastAPI) with zero heap allocation overhead.
 - **Decision Audit Chain (DAC)**: In an `anchor init` project, every guarded call (allowed or blocked) is appended to a local, hash-chained, HMAC-SHA256-signed JSONL ledger (`anchor/ledger/dac.py`). Editing or deleting a past entry breaks every later one; only hashes of inputs and outputs are stored. HMAC protects against anyone without the key, so keep the key off the audited host and export `chain.head()` to detect truncation. The Rust kernel also exposes Ed25519 signing primitives; they are not yet wired into the chain.
-- **Structured Mode**: `@anchor.enforce(structured=True)` rejects prose decisions and decisions that rely on prohibited proxy attributes; `@anchor.enforce(authorize_amount=("amount", "authorized_max"))` blocks an amount over its authorized limit before the function runs. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for which declared rules have a working detector.
+- **Structured Mode**: `@anchor.enforce(structured=True)` rejects prose decisions and decisions that rely on prohibited proxy attributes; `@anchor.enforce(authorize_amount=("amount", limit))` blocks an amount over a trusted limit before the function runs, where `limit` is a literal number or a name registered with `register_authorization_limit()` / `ANCHOR_AUTHORIZATION_LIMITS`. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for which declared rules have a working detector.
 - **Active Self-Healing Interception**: Moves beyond passive post-mortem dashboards. If an active consumer agent drifts into an invariant violation, Anchor's runtime layer intercepts the thread, halts execution, and injects dynamic, domain-agnostic rerouting directives on the fly.
 
 ---

@@ -34,6 +34,13 @@ compliant.
 The static scanner has a small set of real detectors (see `docs/IMPLEMENTATION_STATUS.md`). Most rules in
 `.anchor/` are policy text and do not fire yet.
 
+Each finding separates two identities: the implementation `detector_id` (what actually matched)
+and the verified canonical `canonical_rule_ids` (the signed governance rule, when one has been
+established). The legacy `aggregated_rule_ids` field is unchanged for existing scripts and
+pragmas. `# anchor: ignore` may name a legacy ID, a detector ID, or a canonical rule. See
+`docs/DETECTOR_IDENTITY.md` for the mappings, the deliberately unmapped detectors, and the
+migration policy.
+
 ## 2. Runtime layer
 
 ```python
@@ -47,9 +54,11 @@ def run_tool(prompt: str): ...
 def decide(applicant: dict) -> dict:
     return {"reason_code": "DTI_HIGH", "feature_attribution": {"dti": -0.42}}
 
-# Authorization record: amount and its authorized limit must be in the call, and amount <= limit.
-@enforce(authorize_amount=("amount", "authorized_max"))
-def pay(amount: float, authorized_max: float): ...
+# Authorization: the amount comes from the call, the limit is a trusted constant
+# (or a name registered with anchor.structured.register_authorization_limit /
+# ANCHOR_AUTHORIZATION_LIMITS). A caller cannot raise its own limit.
+@enforce(authorize_amount=("amount", 7_800_000))
+def pay(amount: float): ...
 ```
 
 Blocked calls raise `PermissionError` (`enforce`) or return a `BLOCKED_BY_ANCHOR` payload (`guard` without

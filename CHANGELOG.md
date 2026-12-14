@@ -2,6 +2,38 @@
 
 All notable changes to Anchor are documented here.
 
+## [6.1.4] - 2026-12-13
+
+### Added
+
+- Semantic taint analysis for Python: `anchor check` now follows request, stdin, tool and
+  handler data to LLM prompt arguments, vector-store writes, shells, SQL text, `eval`/`exec`,
+  deserializers and credential egress. Eight `SEM-*` detectors implement `SEC-001`, `SEC-002`,
+  `SEC-004`, `SEC-006`, `SEC-007`, `SEC-008`, `SEC-009` and `SEC-010`; sanitisers clear taint.
+  Declared rules with a verified detector mapping rise from 8 to 11. See
+  `docs/SEMANTIC_ANALYSIS.md`.
+- Detector identity is separate from governance identity. Every Rust `CODE_RULES` entry has a unique `detector_id`; `rule_id` is only set for semantically verified canonical rules; `legacy_rule_id` keeps the identifier older reports and pragmas use.
+- Structured reports expose `detector_ids` and `canonical_rule_ids` alongside the unchanged `aggregated_rule_ids`; runtime payload audits expose `matched_detector_ids` and `matched_canonical_rule_ids`; `anchor check` shows detector and canonical identities separately.
+- `scan_coverage.legacy_identifiers.deprecated` and the per-detector `legacy_id_deprecated` flag mark legacy IDs shared by more than one detector (`AGT-001`, `SEC-002`). They stay valid for reports and pragmas but no longer identify a single check.
+- Startup and test-time validation rejects duplicate detector IDs and unapproved duplicate canonical mappings.
+- `docs/DETECTOR_IDENTITY.md` documents the split, verified mappings, unmapped detectors, and the migration period.
+
+### Changed
+
+- `AGT-001` and `SEC-002` ambiguities are resolved in the implementation layer without renumbering public governance IDs or touching signed governance files or `GOVERNANCE.lock`. `AGT-001` transparency/oversight and `SEC-002` secret/poisoning now have distinct detector IDs. Legacy IDs remain valid for existing reports and pragmas; ignore pragmas may also name a detector ID or a verified canonical rule.
+
+### Security
+
+- `@enforce(authorize_amount=...)` no longer reads its authorization limit from call arguments. The limit is a literal number or a name resolved from `register_authorization_limit()` / `ANCHOR_AUTHORIZATION_LIMITS`; a caller can no longer raise its own ceiling. `ANCHOR_ALLOW_CALLER_SUPPLIED_LIMIT=1` restores the old behaviour for migration and logs a warning.
+- Streaming `httpx` responses are buffered and scanned before they are returned, instead of scanning as empty and letting output findings through. Streaming response bodies remain readable by the caller.
+- `anchor check --strict-scan` (or `ANCHOR_STRICT_SCAN=1`) exits non-zero when a supported file cannot be read/decoded or the filesystem walk reports errors. Reports now separate excluded files from unreadable supported files.
+
+### Fixed
+
+- `anchor.runtime.deactivate()` restores patched SDK attributes instead of only clearing the active flag.
+- Native scan coverage names the supported files it could not read, rather than only reporting an aggregate count.
+- `anchor init` consent prompts and the POSIX PTY regression tests run in CI on Linux and macOS.
+
 ## [6.1.3] - 2026-12-09
 
 ### Added

@@ -7,7 +7,7 @@
 | **Release date** | 9 December 2026 |
 | **Previous release** | 6.1.2 (8 December 2026) |
 | **PyPI package** | `anchor-audit==6.1.3` |
-| **Status** | Prepared for review; publish only after the release commit is merged and the GitHub Release is intentionally published. |
+| **Status** | Published to PyPI; tagged `v6.1.3` at `cb8c88f`. |
 
 ## Summary
 
@@ -29,8 +29,9 @@ The native scanner supports a defined set of source and configuration extensions
 
 ## Verification
 
-- Python unit suite: 335 passed, 2 skipped.
+- Python unit suite on Windows: 348 passed, 3 skipped (two POSIX-only PTY tests and one test that needs the `openai` SDK).
 - Rust unit tests: 1 passed.
+- CI runs the same Python suite on Ubuntu, Windows, and macOS, including the interactive PTY consent tests on Linux and macOS.
 - Modified Rust walker passes `rustfmt --check`.
 - ANNS validation: 67 files discovered; 8 native-scanned; 45 native-skipped; 14 unsupported by native extension; 18 supplemental-text-scanned; no findings in executed checks.
 - GitHub Actions already exercises supported Python versions on Ubuntu, Windows, and macOS; CI must pass on the release commit before publication.

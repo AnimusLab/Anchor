@@ -18,6 +18,12 @@ Python, so the check command does this instead:
    * ``# anchor: ignore SEC-007 RI-08`` suppresses only those rule IDs;
    * a pragma without rule IDs (``# anchor: ignore -- reason``) suppresses
      every rule on its target line.
+
+A finding carries three identities: the legacy identifier older pragmas use
+(``aggregated_rule_ids``), the unique implementation detector
+(``detector_ids``) and the verified canonical governance rule
+(``canonical_rule_ids``). Any of them may be named in a pragma; legacy IDs keep
+suppressing exactly what they suppressed before the split.
 """
 
 from __future__ import annotations
@@ -29,7 +35,7 @@ from typing import Dict, FrozenSet, Iterable, Iterator, List, Optional, Set, Tup
 
 PRAGMA_RE = re.compile(r"anchor\s*:\s*ignore\b(?P<rest>[^\n]*)", re.IGNORECASE)
 _NEUTRALISE_RE = re.compile(r"(anchor\s*:\s*)ignore", re.IGNORECASE)
-_RULE_ID_RE = re.compile(r"\b[A-Z]{2,6}-[A-Z0-9]{1,4}\b")
+_RULE_ID_RE = re.compile(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\b")
 _REASON_SPLIT_RE = re.compile(r"\s--(?:\s|$)")
 _COMMENT_ONLY_RE = re.compile(r"^\s*(?:#|//|/\*|\*|--|<!--|;)")
 _DETECTOR_METADATA_RE = re.compile(r"^\s*(?:runtime_)?pattern\s*:", re.IGNORECASE)
@@ -110,7 +116,14 @@ def _expand(ids: Iterable[str]) -> Set[str]:
 
 
 def _rules_of(violation: dict) -> Set[str]:
-    return {r.strip().upper() for r in str(violation.get("aggregated_rule_ids", "")).split(",") if r.strip()}
+    ids: Set[str] = set()
+    for field in ("aggregated_rule_ids", "detector_ids", "canonical_rule_ids"):
+        ids.update(
+            r.strip().upper()
+            for r in str(violation.get(field, "")).split(",")
+            if r.strip()
+        )
+    return ids
 
 
 def filter_violations(violations: Iterable[dict]) -> List[dict]:

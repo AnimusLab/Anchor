@@ -2,6 +2,39 @@
 
 All notable changes to Anchor are documented here.
 
+## [6.2.0] - 2026-12-14
+
+### Added
+
+- **Hardening patch** — alias-aware AST sink detection (`anchor/scanner/python_calls.py`) resolves `shell=True` and `eval`/`exec` through imports, aliases, `getattr`, `__builtins__`, `importlib`, and variable reassignment. Structural detectors `AST-SEC-007` and `AST-SEC-010` supplement the semantic taint layer.
+- **Secret redaction** (`anchor/core/redact.py`) — central choke point redacts API keys, secrets, tokens, private keys, and bearer tokens from all console output, JSON/Markdown reports, and disk artifacts before they leave the process.
+- **Healer safety** — AST-checked edits refuse edits that break syntax; missing `import os` auto-added; atomic `os.replace` writes; literal-list-only `shell=False` fixes.
+- **Tool policy** (`anchor/toolpolicy.py`) — deny-by-default argument authorization for agent tools (`OneOf`, `IntRange`, `NumberRange`, `Matches`, `PathWithin`, `HttpsHost`); fails at import time if rules don't match all parameters.
+- **External ledger checkpoints** — `ANCHOR_DAC_CHECKPOINT` environment variable writes signed chain heads to append-only/writable-once storage; verification fails closed on truncation or deletion; local `.head` file is not a security checkpoint.
+- **Runtime guard hardening** — raw payload scanning normalizes Unicode (NFKC), decodes base64, strips SQL comments, collapses whitespace; `_PAYLOAD_RULES` expanded to catch SQL comments, `WHERE 1=1`, base64, spaced cards, hidden `__str__`, `getattr` strings; `authorize_amount` binds call signature so positional arguments work.
+
+### Changed
+
+- **Semantic + structural fusion** — `anchor/scanner/semantic.py` now runs the structural detector alongside the taint analyzer; structural hits deduplicate against taint hits.
+- **Click argument parsing** — `anchor check` uses `allow_interspersed_args=True` on the `check` command group so options like `--format` can appear after the path.
+- **Redaction choke point** — all findings pass through `redact()` before console output, JSON reports, and disk writes; `.anchor/reports/` and `.anchor/violations/` get local `.gitignore *` to keep generated output out of Git without touching project `.gitignore`.
+- **Ledger verification** — external checkpoint (`ANCHOR_DAC_CHECKPOINT`) takes precedence; local `.head` file is written but not used as a security checkpoint (can be rewritten with the ledger).
+
+### Security
+
+- **Structural shell/exec detection** catches `shell=True` with non-constant arguments through aliases, `getattr`, `importlib`, `__builtins__`, and variable reassignment — not just literal `shell=True`.
+- **Runtime payload scanning** now normalizes NFKC, decodes base64 tokens, strips SQL comments (`/**/` and `--`), collapses whitespace, and detects spaced credit cards and fullwidth characters.
+- **`authorize_amount`** binds the call signature via `inspect.signature.bind()` so positional arguments and defaults are validated by name; `ANCHOR_ALLOW_CALLER_SUPPLIED_LIMIT=1` restores old behavior with a warning.
+
+### Fixed
+
+- **Shadowing false positives** — structural detector respects function parameters and local assignments that shadow imported names (e.g., `def f(subprocess): subprocess.run(...)` no longer flags).
+- **Reassignment detection** — variable reassignment to a safe value (e.g., `sp = make_client(); sp.run(...)`) no longer flags the original import.
+- **Healer AST validation** — edits that break Python syntax are rejected; missing `import os` added automatically.
+- **Attestation creation** rejects past expiries at creation time (not verification).
+- **Click argument parsing** — `anchor check` accepts `--format` after the path via `context_settings={"allow_interspersed_args": True}` on the `check` command group.
+- **Attestation expiry** rejected at creation time, not verification.
+
 ## [6.1.4] - 2026-12-13
 
 ### Added

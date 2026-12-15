@@ -4,14 +4,17 @@ Anchor Core CLI Handler — Layer 1 Static Analyzer & Identity Management
 
 import sys
 import os
+import re
 import json
 import shutil
 import warnings
 import functools
 import shlex
 import subprocess
+
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import click
+from anchor.core.redact import redact
 from typing import Dict, Any, List, Optional
 
 try:
@@ -394,6 +397,9 @@ def _collect_violations(target_dir: str, severity: str = "error", engine=None):
         v["severity"] = _effective_severity(v)
     _threshold = _SEVERITY_RANK[severity]
     filtered_violations = [v for v in filtered_violations if _SEVERITY_RANK[v["severity"]] >= _threshold]
+    # Single choke point: every report, console view and upload reads these findings.
+    for v in filtered_violations:
+        v["line_content"] = redact(v.get("line_content", ""))
     detailed_res = dict(detailed_res)
     detailed_res["supplemental_coverage"] = supplemental_coverage
     detailed_res["semantic_coverage"] = semantic_coverage
@@ -555,6 +561,18 @@ def init(domains, frameworks, regulators, all_items, no_prompt, gitignore, hook,
 
 def _stdin_is_interactive() -> bool:
     return bool(getattr(sys.stdin, "isatty", lambda: False)())
+
+
+def _self_ignore(directory: str) -> None:
+    """Keep generated output out of Git without editing the project's own .gitignore."""
+    marker = os.path.join(directory, ".gitignore")
+    if not os.path.exists(marker):
+        with open(marker, "w", encoding="utf-8") as fh:
+            fh.write("*\n")
+
+
+def _redact(line: str) -> str:
+    return re.sub(r"([\"'])([^\"']{8,})\1", lambda m: f"{m[1]}{m[2][:4]}****REDACTED****{m[1]}", line)
 
 
 def _ensure_gitignore_entries(entries: List[str]) -> bool:
@@ -808,7 +826,7 @@ def check(ctx, paths, fmt, severity, model, metadata, context, strict_scan, requ
     engine = AnchorEngine()
     target_dir = os.path.abspath(paths[0] if paths else ".")
     detailed_res, filtered_violations = _collect_violations(target_dir, severity, engine)
-
+    
     total_violations = len(filtered_violations)
     is_compliant = (total_violations == 0)
 
@@ -841,6 +859,9 @@ def check(ctx, paths, fmt, severity, model, metadata, context, strict_scan, requ
     violations_dir = os.path.join(dot_anchor, "violations")
     os.makedirs(reports_dir, exist_ok=True)
     os.makedirs(violations_dir, exist_ok=True)
+
+    for directory in (reports_dir, violations_dir):
+        _self_ignore(directory)
 
     audit_report = {
         # Kept for API compatibility; this means the selected automated checks passed,

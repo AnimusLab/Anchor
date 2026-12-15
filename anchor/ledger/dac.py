@@ -330,7 +330,29 @@ class DecisionAuditChain:
                 fh.flush()
                 if self._durable:
                     os.fsync(fh.fileno())
+            # Write local .head file (always)
+            head_file = self.path.with_suffix(".head")
+            tmp = head_file.with_suffix(".head.tmp")
+            tmp.write_text(f"{entry.chain_hash} {_sign(key, entry.chain_hash)}", encoding="ascii")
+            os.replace(tmp, head_file)
+            # Write external checkpoint if configured
+            self._write_checkpoint(entry.chain_hash, key)
         return entry
+
+    def _write_checkpoint(self, head: str, key: bytes) -> None:
+        """Record the signed head outside the ledger. Only as strong as the storage it is on."""
+        target = os.environ.get("ANCHOR_DAC_CHECKPOINT")
+        if not target:
+            return
+        try:
+            with open(target, "a", encoding="ascii") as fh:
+                fh.write(f"{head} {_sign(key, head)}\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError as exc:
+            if self.required:
+                raise
+            logger.warning("Decision Audit Chain checkpoint write failed: %s", exc)
 
     def entries(self) -> List[AuditEntry]:
         if not self.path.exists():
@@ -347,6 +369,47 @@ class DecisionAuditChain:
     def verify(self, expected_head: Optional[str] = None) -> VerifyResult:
         """Check linkage, hashes and signatures. Pass ``expected_head`` to also catch truncation."""
         key, prev, n = self.key, GENESIS_HASH, 0
+        if not self.path.exists():
+            return VerifyResult(False, 0, prev, None, "ledger file is missing")
+        
+        # Use external checkpoint (ANCHOR_DAC_CHECKPOINT) if configured
+        if expected_head is None:
+            target = os.environ.get("ANCHOR_DAC_CHECKPOINT")
+            if target:
+                try:
+                    with open(target, "r", encoding="ascii") as fh:
+                        lines = [ln for ln in fh if ln.strip()]
+                        if not lines:
+                            return VerifyResult(False, 0, prev, None, "configured checkpoint is empty")
+                        expected_head, signature = lines[-1].split()
+                except (OSError, ValueError, IndexError):
+                    return VerifyResult(False, 0, prev, None, "configured checkpoint is missing or unreadable")
+                if not hmac.compare_digest(_sign(key, expected_head), signature):
+                    return VerifyResult(False, 0, prev, None, "checkpoint signature is invalid")
+                # Verify chain against the external checkpoint
+                if self.path.exists():
+                    with open(self.path, "r", encoding="utf-8") as fh:
+                        for i, line in enumerate(fh):
+                            if not line.strip():
+                                continue
+                            try:
+                                entry = AuditEntry.from_dict(json.loads(line))
+                            except (ValueError, TypeError) as exc:
+                                return VerifyResult(False, n, prev, i, f"unreadable entry: {exc}")
+                            if entry.prev_hash != prev:
+                                return VerifyResult(False, n, prev, i, "broken link: prev_hash does not match previous entry")
+                            if entry.compute_hash() != entry.chain_hash:
+                                return VerifyResult(False, n, prev, i, "entry contents do not match chain_hash")
+                            if not hmac.compare_digest(_sign(key, entry.chain_hash), entry.signature):
+                                return VerifyResult(False, n, prev, i, "invalid signature")
+                            prev, n = entry.chain_hash, n + 1
+                        # After verifying all entries, check that the final chain hash matches the checkpoint
+                        if prev != expected_head:
+                            return VerifyResult(False, n, prev, None, "head does not match the expected checkpoint (truncated or replaced)")
+                        return VerifyResult(True, n, prev)
+                    return VerifyResult(False, 0, prev, None, "ledger file is missing")
+            # No external checkpoint and no expected_head provided: verify chain integrity only
+            # (local .head file is not a security checkpoint; it can be rewritten with the ledger)
         if self.path.exists():
             with open(self.path, "r", encoding="utf-8") as fh:
                 for i, line in enumerate(fh):

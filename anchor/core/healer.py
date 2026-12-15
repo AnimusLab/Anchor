@@ -20,6 +20,7 @@ Design principles:
 
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import dataclass
 from typing import Optional
@@ -145,7 +146,8 @@ def _fix_anc_023(line: str):
 
 def _fix_subprocess_shell(line: str):
     """SEC-007 / ANC-018: subprocess without Diamond Cage sandboxing."""
-    if "shell=True" in line:
+    # Only a literal argument list survives shell=False unchanged.
+    if "shell=True" in line and re.search(r"\(\s*\[", line):
         suggested = line.replace("shell=True", "shell=False")
         return (
             suggested.rstrip(),
@@ -343,7 +345,8 @@ def format_suggestion_for_report(suggestion: HealSuggestion) -> str:
     lines.append("    --- Suggested Fix " + "-" * 41)
     lines.append(f"    {suggestion.explanation}")
     if suggestion.original:
-        lines.append(f"    [âœ—] {suggestion.original}")
+        shown = re.sub(r"(sk-[A-Za-z0-9_-]{4})[A-Za-z0-9_-]{8,}", r"\1****REDACTED****", suggestion.original)
+        lines.append(f"    [âœ—] {shown}")
     if suggestion.suggested and suggestion.suggested != suggestion.original:
         lines.append(f"    [âœ”] {suggestion.suggested}")
     if not suggestion.auto_fixable:
@@ -381,6 +384,17 @@ def apply_fix(suggestion: HealSuggestion) -> bool:
         leading = len(orig) - len(orig.lstrip())
         fixed = " " * leading + suggestion.suggested + "\n"
         source_lines[line_no - 1] = fixed
+        if "os.environ" in suggestion.suggested and not any(
+                re.match(r"import os\s*(#.*)?$", ln.rstrip()) for ln in source_lines):
+            at = 0
+            for node in ast.parse("".join(source_lines)).body:
+                is_doc = isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                is_future = isinstance(node, ast.ImportFrom) and node.module == "__future__"
+                if not (is_doc or is_future):
+                    break
+                at = node.end_lineno
+            if file_path.endswith(".py"):
+                source_lines.insert(at, "import os\n")
 
         with open(file_path, "w", encoding="utf-8") as f:  # anchor: ignore RI-08
             f.writelines(source_lines)

@@ -36,7 +36,8 @@ import os
 from dataclasses import dataclass
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
-from anchor.scanner.pragmas import SKIP_DIRS, read_text
+from anchor.scanner.pragmas import SKIP_DIRS, read_text, PRAGMA_RE, legacy_pragmas_enabled
+from anchor.scanner.python_calls import find_sinks
 
 __all__ = ["RULES", "detectors", "scan_semantic"]
 
@@ -151,7 +152,7 @@ UNTRUSTED_PARAMS = frozenset({
     "user_input", "user_text", "user_message", "user_query", "user_data",
     "prompt", "message", "messages", "query", "q", "payload", "body",
     "request", "document", "doc", "document_text", "tool_result",
-    "tool_output", "file_content", "uploaded_file", "content", "text", "data",
+    "tool_output", "llm_output", "model_output", "llm_response", "completion", "file_content", "uploaded_file", "content", "text", "data",
 })
 
 # Request objects imported at module scope (``from flask import request``,
@@ -734,6 +735,20 @@ def _files(root: str) -> Iterator[str]:
                 yield os.path.join(dirpath, name)
 
 
+_SINK_NAMES = {"SEC-007": ("AST-SEC-007-SHELL", "Shell Invocation (syntax-tree match)"),
+               "SEC-010": ("AST-SEC-010-PYEXEC", "Dynamic Code Execution (syntax-tree match)")}
+
+
+def _sink_finding(path: str, lines: List[str], line: int, rule_id: str, sink: str) -> dict:
+    detector_id, name = _SINK_NAMES[rule_id]
+    return {
+        "file": path, "line": line, "line_content": lines[line - 1].strip()[:200], "name": name,
+        "aggregated_rule_ids": rule_id, "detector_ids": detector_id, "canonical_rule_ids": rule_id,
+        "statutory_references": "OWASP-LLM07" if rule_id == "SEC-007" else "OWASP-LLM05",
+        "severity": "blocker", "semantic_detail": f"{sink} receives a non-constant argument",
+    }
+
+
 def detectors() -> List[dict]:
     return [
         {
@@ -745,6 +760,10 @@ def detectors() -> List[dict]:
             "description": rule.description,
         }
         for rule in RULES
+    ] + [
+        {"id": rule_id, "detector_id": detector_id, "canonical_rule_id": rule_id, "name": name,
+         "layer": "python_semantic", "description": "Alias-aware syntax-tree sink detection."}
+        for rule_id, (detector_id, name) in _SINK_NAMES.items()
     ]
 
 
@@ -768,7 +787,20 @@ def scan_semantic(
             failed.append({"file": path, "error": str(exc)})
             continue
         analysed.append(path)
-        findings.extend(_Analyzer(path, source).run(tree))
+        found = _Analyzer(path, source).run(tree)
+        findings.extend(found)
+        seen = {(f["line"], f["canonical_rule_ids"]) for f in found}
+        lines = source.splitlines()
+        legacy = legacy_pragmas_enabled()
+        for line, rule_id, sink in find_sinks(tree):
+            # Legacy mode: a pragma also covers the line after it, as in the native engine.
+            if legacy and any(PRAGMA_RE.search(text) for text in lines[max(line - 2, 0):line]):
+                continue
+            if (line, rule_id) not in seen:
+                findings.append({"file": path, "line": line, "line_content": lines[line - 1].strip()[:200],
+                    "name": f"Dangerous sink: {sink}", "aggregated_rule_ids": rule_id,
+                    "detector_ids": f"AST-{rule_id}", "canonical_rule_ids": rule_id,
+                    "statutory_references": "", "severity": "blocker", "semantic_detail": sink})
 
     if coverage is not None:
         coverage["detectors"] = detectors()

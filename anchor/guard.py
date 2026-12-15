@@ -6,6 +6,8 @@ Supports both synchronous and asynchronous (async/await) execution graphs.
 """
 
 import asyncio
+import base64
+import unicodedata
 import functools
 import inspect
 import json
@@ -43,7 +45,7 @@ _engine_instance = AnchorEngine()
 # auto-activates the interceptors, which a bare `import anchor.guard` must not do.)
 _PAYLOAD_RULES = [
     ("AGT-010", re.compile(
-        r"(?i)\b(?:drop|truncate)\s+(?:table|database|schema)\b|\bdelete\s+from\s+\w+\s*(?:;|--|$)")),
+        r"(?i)\b(?:drop|truncate)\s+(?:table|database|schema)\b|\bdelete\s+from\s+\w+\s*(?:;|--|$|\"|where\s+(?:1\s*=\s*1|true)\b)")),
     ("AGT-011", re.compile(
         r"(?i)\b(?:curl|wget)\b[^\n]*(?:\s-d\s*@|--data(?:-binary)?\s*@|--upload-file)"
         r"|/etc/(?:passwd|shadow)\b|\.ssh/id_[a-z0-9]+")),
@@ -55,6 +57,41 @@ _PAYLOAD_RULES = [
         r"|(?i:aws_secret_access_key)\s*[=:]\s*[\"']?[A-Za-z0-9/+]{30,}")),
     ("AGT-013", re.compile(r"\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13})\b")),
 ]
+
+
+def _leaves(value: Any, depth: int = 0) -> Iterable[str]:
+    """Raw strings inside a payload, before any JSON escaping."""
+    if depth > 6:
+        return
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (bytes, bytearray)):
+        yield bytes(value).decode("utf-8", "replace")
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _leaves(k, depth + 1)
+            yield from _leaves(v, depth + 1)
+    elif isinstance(value, (list, tuple, set)):
+        for v in value:
+            yield from _leaves(v, depth + 1)
+    else:
+        yield str(value)
+        for v in getattr(type(value), "__dict__", {}), getattr(value, "__dict__", {}):
+            for k, item in dict(v).items():
+                if not k.startswith("__") and isinstance(item, (str, bytes, dict, list, tuple)):
+                    yield from _leaves(item, depth + 1)
+
+
+def _views(text: str) -> Iterable[str]:
+    norm = unicodedata.normalize("NFKC", text)
+    yield norm
+    yield re.sub(r"\s+", " ", re.sub(r"/\*.*?\*/|--[^\n]*\n", " ", norm, flags=re.S))
+    yield re.sub(r"(?<=\d)[ -](?=\d)", "", norm)
+    for token in re.findall(r"[A-Za-z0-9+/]{16,4096}={0,2}", norm)[:8]:
+        try:
+            yield base64.b64decode(token, validate=True).decode("utf-8")
+        except ValueError:
+            pass
 
 
 def _payload_rule_hits(payload_str: str) -> list:
@@ -108,7 +145,8 @@ def _record(func: Callable[..., Any], domain: str, payload_str: str, output: Any
         logger.warning("Decision Audit Chain write failed: %s", exc)
 
 
-def _perform_audit(payload_dict: dict, func: Callable, domain: str, raise_on_violation: bool) -> Optional[dict]:
+def _perform_audit(payload_dict: dict, func: Callable, domain: str, raise_on_violation: bool,
+                   raw: Any = None) -> Optional[dict]:
     """Internal helper to execute Rust audit pass and telemetry dispatch."""
     payload_str = json.dumps(payload_dict, separators=(',', ':'))
     payload_bytes = payload_str.encode("utf-8")
@@ -117,6 +155,13 @@ def _perform_audit(payload_dict: dict, func: Callable, domain: str, raise_on_vio
 
     if audit_report.get("is_compliant"):
         extra_hits = _payload_rule_hits(payload_str)
+        for leaf in _leaves(raw):
+            for view in _views(leaf):
+                if extra_hits:
+                    break
+                native = _engine_instance.audit_payload(view.encode("utf-8", "replace"))
+                extra_hits = _payload_rule_hits(view) or (
+                    [] if native.get("is_compliant") else list(native.get("matched_rule_ids", [])))
         if extra_hits:
             audit_report = {
                 "is_compliant": False,
@@ -199,7 +244,7 @@ def guard(domain: Union[str, Callable[..., Any]] = "general", raise_on_violation
             @functools.wraps(func)
             async def async_wrapper(*args, **kwargs) -> Any:
                 payload = _payload(args, kwargs)
-                blocked = _perform_audit(payload, func, domain, raise_on_violation)
+                blocked = _perform_audit(payload, func, domain, raise_on_violation, raw=[args, kwargs])
                 if blocked:
                     return blocked
                 result = await func(*args, **kwargs)
@@ -210,7 +255,7 @@ def guard(domain: Union[str, Callable[..., Any]] = "general", raise_on_violation
             @functools.wraps(func)
             def sync_wrapper(*args, **kwargs) -> Any:
                 payload = _payload(args, kwargs)
-                blocked = _perform_audit(payload, func, domain, raise_on_violation)
+                blocked = _perform_audit(payload, func, domain, raise_on_violation, raw=[args, kwargs])
                 if blocked:
                     return blocked
                 result = func(*args, **kwargs)
@@ -318,10 +363,16 @@ def enforce(
             payload["_anchor_disclosure"] = disclosure
         payload_str = json.dumps(payload, separators=(',', ':'))
         if authorize_amount:
-            findings = check_authorization(args, kwargs, *authorize_amount)
+            try:
+                bound = inspect.signature(func).bind(*args, **kwargs)
+                bound.apply_defaults()
+                named = dict(bound.arguments)
+            except (TypeError, ValueError):
+                named = kwargs
+            findings = check_authorization((), named, *authorize_amount)
             if findings:
                 _block(findings, func, domain, payload_str)
-        blocked = _perform_audit(payload, func, domain, raise_on_violation=True)
+        blocked = _perform_audit(payload, func, domain, raise_on_violation=True, raw=[args, kwargs])
         if blocked:  # pragma: no cover - raise_on_violation=True raises first
             raise PermissionError("Anchor Invariant Breach")
         return payload_str

@@ -2,11 +2,24 @@
 
 All notable changes to Anchor are documented here.
 
+## [6.2.1] - 2026-12-15
+
+### Fixed
+
+- **Healer** — `heal --apply` no longer rewrites `shell=True`: with a string the shell is needed, and with a list only the first item is the command, so `shell=False` changed behaviour or crashed the program. Those findings now offer review or an explicit `--suppress`. Edits again keep the file's line endings, are rejected if the file would stop parsing, add a missing `import os`, and are written atomically.
+- **Secret redaction** — suggested-fix blocks in `.anchor/violations/governance_violations.txt` and heal output now use the central redactor. Before, only `sk-` keys were masked there, so other tokens (for example `ghp_…`) reached disk. The redactor also covers Stripe keys and credentials in connection URLs.
+- **Detector identity** — syntax-tree findings now report the declared detector IDs `AST-SEC-007-SHELL` and `AST-SEC-010-PYEXEC` (they were reported as `AST-SEC-007` and `AST-SEC-010`, which coverage did not list). The unused `anchor/scanner/structural.py` prototype is removed.
+
+### Added
+
+- Syntax-tree detection now also resolves deserializers through aliases (`SEC-008`, detector `AST-SEC-008-DESER`: `pickle`, `marshal`, `dill`, `joblib`, `yaml.load` without a safe loader), `subprocess` calls taking `**options`, `from module import *`, and `os.exec*`, `os.spawn*`, `pty.spawn` with a shell or a non-constant program.
+- `tool_policy` on methods no longer needs a rule for `self` or `cls`.
+
 ## [6.2.0] - 2026-12-14
 
 ### Added
 
-- **Hardening patch** — alias-aware AST sink detection (`anchor/scanner/python_calls.py`) resolves `shell=True` and `eval`/`exec` through imports, aliases, `getattr`, `__builtins__`, `importlib`, and variable reassignment. Structural detectors `AST-SEC-007` and `AST-SEC-010` supplement the semantic taint layer.
+- **Hardening patch** — alias-aware AST sink detection (`anchor/scanner/python_calls.py`) resolves `shell=True` and `eval`/`exec` through imports, aliases, `getattr`, `__builtins__`, `importlib`, and variable reassignment. Structural detectors `AST-SEC-007-SHELL` and `AST-SEC-010-PYEXEC` supplement the semantic taint layer.
 - **Secret redaction** (`anchor/core/redact.py`) — central choke point redacts API keys, secrets, tokens, private keys, and bearer tokens from all console output, JSON/Markdown reports, and disk artifacts before they leave the process.
 - **Healer safety** — AST-checked edits refuse edits that break syntax; missing `import os` auto-added; atomic `os.replace` writes; literal-list-only `shell=False` fixes.
 - **Tool policy** (`anchor/toolpolicy.py`) — deny-by-default argument authorization for agent tools (`OneOf`, `IntRange`, `NumberRange`, `Matches`, `PathWithin`, `HttpsHost`); fails at import time if rules don't match all parameters.

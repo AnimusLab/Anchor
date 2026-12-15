@@ -571,10 +571,6 @@ def _self_ignore(directory: str) -> None:
             fh.write("*\n")
 
 
-def _redact(line: str) -> str:
-    return re.sub(r"([\"'])([^\"']{8,})\1", lambda m: f"{m[1]}{m[2][:4]}****REDACTED****{m[1]}", line)
-
-
 def _ensure_gitignore_entries(entries: List[str]) -> bool:
     """Append missing ``entries`` to ./.gitignore (only inside a git repo). True if anything was added."""
     if not (os.path.exists(".git") or os.path.exists(".gitignore")):

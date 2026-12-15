@@ -15,7 +15,7 @@ Anchor 6.2.0 delivers the **hardening patch** — a comprehensive set of fixes a
 
 ### 1. Alias-Aware Structural Detection (`anchor/scanner/python_calls.py`)
 - **What:** A new AST visitor that resolves names the way Python does — following imports, aliases, `getattr`, `__builtins__`, `importlib`, and variable reassignment.
-- **Detectors added:** `AST-SEC-007` (shell invocation) and `AST-SEC-010` (dynamic code execution).
+- **Detectors added:** `AST-SEC-007-SHELL` (shell invocation) and `AST-SEC-010-PYEXEC` (dynamic code execution).
 - **Why:** Pattern detectors cannot distinguish `subprocess.run("ls", shell=True)` from `subprocess.run(user_input, shell=True)`. The structural detector tracks names through imports, aliases, and reassignments to flag only dangerous non-constant arguments.
 
 ### 2. Centralized Secret Redaction (`anchor/core/redact.py`)
@@ -27,7 +27,7 @@ Anchor 6.2.0 delivers the **hardening patch** — a comprehensive set of fixes a
 - **AST-checked edits:** Every suggested fix is parsed with `ast.parse()` before writing; edits that break syntax are rejected.
 - **Atomic writes:** Uses `tempfile.mkstemp` + `os.replace` so partial writes never corrupt source files.
 - **Auto-imports:** Missing `import os` auto-added when a fix uses `os.environ`.
-- **Literal-list only:** Only literal argument lists (`subprocess.run(['ls', '-l'])`) are auto-fixed to `shell=False`; string commands stay `shell=True` to preserve behavior.
+- **No automatic `shell=False`:** a `shell=True` call is never rewritten. Review it, use an argument list without `shell=True`, or suppress it explicitly (see 6.2.1).
 
 ### 4. Tool Policy — Deny-by-Default Authorization (`anchor/toolpolicy.py`)
 - **What:** A decorator that enforces argument constraints at call time. Every parameter **must** have a validator; missing rules fail at import time.

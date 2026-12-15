@@ -736,6 +736,7 @@ def _files(root: str) -> Iterator[str]:
 
 
 _SINK_NAMES = {"SEC-007": ("AST-SEC-007-SHELL", "Shell Invocation (syntax-tree match)"),
+               "SEC-008": ("AST-SEC-008-DESER", "Unsafe Deserialization (syntax-tree match)"),
                "SEC-010": ("AST-SEC-010-PYEXEC", "Dynamic Code Execution (syntax-tree match)")}
 
 
@@ -744,7 +745,7 @@ def _sink_finding(path: str, lines: List[str], line: int, rule_id: str, sink: st
     return {
         "file": path, "line": line, "line_content": lines[line - 1].strip()[:200], "name": name,
         "aggregated_rule_ids": rule_id, "detector_ids": detector_id, "canonical_rule_ids": rule_id,
-        "statutory_references": "OWASP-LLM07" if rule_id == "SEC-007" else "OWASP-LLM05",
+        "statutory_references": _BY_DETECTOR[f"SEM-{rule_id}-TAINT"].statute,
         "severity": "blocker", "semantic_detail": f"{sink} receives a non-constant argument",
     }
 
@@ -797,10 +798,8 @@ def scan_semantic(
             if legacy and any(PRAGMA_RE.search(text) for text in lines[max(line - 2, 0):line]):
                 continue
             if (line, rule_id) not in seen:
-                findings.append({"file": path, "line": line, "line_content": lines[line - 1].strip()[:200],
-                    "name": f"Dangerous sink: {sink}", "aggregated_rule_ids": rule_id,
-                    "detector_ids": f"AST-{rule_id}", "canonical_rule_ids": rule_id,
-                    "statutory_references": "", "severity": "blocker", "semantic_detail": sink})
+                seen.add((line, rule_id))
+                findings.append(_sink_finding(path, lines, line, rule_id, sink))
 
     if coverage is not None:
         coverage["detectors"] = detectors()

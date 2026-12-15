@@ -95,14 +95,21 @@ def tool_policy(**rules):
         signature = inspect.signature(func)
         if any(p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD) for p in signature.parameters.values()):
             raise TypeError(f"{func.__qualname__}: *args/**kwargs cannot be authorized")
-        if set(rules) != set(signature.parameters):
+        parameters = set(signature.parameters)
+        names = list(signature.parameters)
+        # The receiver of a method is not caller-controlled input.
+        if names[:1] in (["self"], ["cls"]) and "." in func.__qualname__ and names[0] not in rules:
+            parameters.discard(names[0])
+        if set(rules) != parameters:
             raise TypeError(f"{func.__qualname__}: rules {sorted(rules)} must match parameters "
-                            f"{sorted(signature.parameters)}")
+                            f"{sorted(parameters)}")
 
         def check(args, kwargs):
             bound = signature.bind(*args, **kwargs)
             bound.apply_defaults()
             for name, value in bound.arguments.items():
+                if name not in rules:
+                    continue
                 if rules[name](value) is not True:
                     raise PolicyViolation(f"{func.__qualname__}: argument '{name}' is not allowed by policy")
             return bound

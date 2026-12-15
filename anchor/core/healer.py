@@ -21,9 +21,14 @@ Design principles:
 from __future__ import annotations
 
 import ast
+import os
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass
 from typing import Optional
+
+from anchor.core.redact import redact
 
 
 # ---------------------------------------------------------------------------
@@ -146,16 +151,9 @@ def _fix_anc_023(line: str):
 
 def _fix_subprocess_shell(line: str):
     """SEC-007 / ANC-018: subprocess without Diamond Cage sandboxing."""
-    # Only a literal argument list survives shell=False unchanged.
-    if "shell=True" in line and re.search(r"\(\s*\[", line):
-        suggested = line.replace("shell=True", "shell=False")
-        return (
-            suggested.rstrip(),
-            # anchor: ignore -- test fixture; adversarial payload used to verify detection, not a real violation
-            "Set shell=False and pass arguments as a list: subprocess.run(['cmd', 'arg1']) "
-            "to prevent shell injection attacks.",
-            True
-        )
+    # shell=True is never rewritten automatically. With a string it runs through the shell, and with
+    # a list only the first item is the command, so shell=False changes what runs or stops it running.
+    # Review the call, pass an argument list without shell=True, or suppress after review.
     if "# anchor: ignore" not in line:
         suggested = line.rstrip() + "  # anchor: ignore SEC-007"
         return (
@@ -345,10 +343,9 @@ def format_suggestion_for_report(suggestion: HealSuggestion) -> str:
     lines.append("    --- Suggested Fix " + "-" * 41)
     lines.append(f"    {suggestion.explanation}")
     if suggestion.original:
-        shown = re.sub(r"(sk-[A-Za-z0-9_-]{4})[A-Za-z0-9_-]{8,}", r"\1****REDACTED****", suggestion.original)
-        lines.append(f"    [âœ—] {shown}")
+        lines.append(f"    [âœ—] {redact(suggestion.original)}")
     if suggestion.suggested and suggestion.suggested != suggestion.original:
-        lines.append(f"    [âœ”] {suggestion.suggested}")
+        lines.append(f"    [âœ”] {redact(suggestion.suggested)}")
     if not suggestion.auto_fixable:
         lines.append("    Manual review required â€” apply with care.")
     elif suggestion.suppression:
@@ -374,33 +371,64 @@ def apply_fix(suggestion: HealSuggestion) -> bool:
     line_no   = suggestion.line
 
     try:
-        with open(file_path, "r", encoding="utf-8") as f:  # anchor: ignore RI-08
-            source_lines = f.readlines()
-
+        with open(file_path, "r", encoding="utf-8", newline="") as f:  # anchor: ignore RI-08
+            before = f.read()
+        source_lines = before.splitlines(keepends=True)
         if line_no < 1 or line_no > len(source_lines):
             return False
 
         orig = source_lines[line_no - 1]
-        leading = len(orig) - len(orig.lstrip())
-        fixed = " " * leading + suggestion.suggested + "\n"
-        source_lines[line_no - 1] = fixed
-        if "os.environ" in suggestion.suggested and not any(
-                re.match(r"import os\s*(#.*)?$", ln.rstrip()) for ln in source_lines):
-            at = 0
-            for node in ast.parse("".join(source_lines)).body:
-                is_doc = isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
-                is_future = isinstance(node, ast.ImportFrom) and node.module == "__future__"
-                if not (is_doc or is_future):
-                    break
-                at = node.end_lineno
-            if file_path.endswith(".py"):
-                source_lines.insert(at, "import os\n")
-
-        with open(file_path, "w", encoding="utf-8") as f:  # anchor: ignore RI-08
-            f.writelines(source_lines)
+        body = orig.rstrip("\r\n")
+        leading = body[: len(body) - len(body.lstrip())]
+        # Keep the file's own indentation and line ending; change nothing else.
+        source_lines[line_no - 1] = leading + suggestion.suggested.lstrip() + orig[len(body):]
+        after = "".join(source_lines)
+        if file_path.endswith(".py"):
+            after = _checked_python(before, after)
+        if after is None:
+            return False
+        _atomic_write(file_path, after)
         return True
     except Exception:
         return False
+
+
+def _checked_python(before: str, after: str) -> Optional[str]:
+    """Refuse an edit that stops a valid file parsing; add ``import os`` when the edit needs it."""
+    try:
+        ast.parse(before)
+        tree = ast.parse(after)
+    except (SyntaxError, ValueError):
+        return None
+    imported = any(isinstance(n, ast.Import) and any(a.name == "os" and not a.asname for a in n.names)
+                   for n in tree.body)
+    if imported or not any(isinstance(n, ast.Name) and n.id == "os" for n in ast.walk(tree)):
+        return after
+    at = 0
+    for node in tree.body:
+        docstring = isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+        future = isinstance(node, ast.ImportFrom) and node.module == "__future__"
+        if not (docstring or future):
+            break
+        at = node.end_lineno
+    lines = after.splitlines(keepends=True)
+    lines.insert(at, "import os\r\n" if "\r\n" in after else "import os\n")
+    result = "".join(lines)
+    ast.parse(result)
+    return result
+
+
+def _atomic_write(path: str, text: str) -> None:
+    """Write beside the target, then replace it, so a crash never leaves a half-written source file."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".anchor-tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 # ---------------------------------------------------------------------------

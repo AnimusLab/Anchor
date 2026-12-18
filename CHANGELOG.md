@@ -2,6 +2,26 @@
 
 All notable changes to Anchor are documented here.
 
+## [6.2.2] - 2026-12-18
+
+### Fixed
+
+- **Duplicate reports** — one defect is no longer reported twice. The pattern layer (for example `TEXT-SEC-023`) and the syntax-tree layer matched the same line under different IDs, so 43 of 236 flagged lines in a 1,238-file test corpus appeared twice. When two layers report the same rule on one line, the earlier finding is kept.
+- **Deserialization rule ID** — syntax-tree findings for `pickle`, `marshal`, `dill`, `joblib` and `yaml.load` now use the pattern rule `SEC-023` and detector `AST-SEC-023-DESER` (6.2.1 reported `SEC-008` / `AST-SEC-008-DESER`). `# anchor: ignore SEC-023` now works for aliased calls too. `SEC-008` remains the rule for untrusted-input (taint) findings.
+
+### Changed
+
+- **Fewer false positives**, with no finding removed from the test corpus other than the cases below (44 of 236 lines no longer reported, none newly reported):
+  - `pickle.loads(pickle.dumps(x))` and the `marshal`, `dill` and `cloudpickle` equivalents: bytes produced by the same call are not received data. Applies to the syntax-tree detector and to `SEC-023`.
+  - `yaml.load` with a safe loader given positionally, imported under an alias, or a class in the same file whose bases are all safe loaders. A loader that is unknown, defined elsewhere or `FullLoader`/`UnsafeLoader`-derived is still reported, and the loader must now come from `yaml` (a different `SafeLoader` no longer counts).
+  - `subprocess.Popen([program, *args], **options)`: an argument list with `**options` is no longer reported on the splat alone. A string or unknown command, or an explicit `shell=`, is still reported.
+
+### Documentation
+
+- The 6.2.0 notes described `shell=False` being applied to literal lists. That was reverted in 6.2.1: `shell=True` is never rewritten.
+
+## [Unreleased]
+
 ## [6.2.1] - 2026-12-15
 
 ### Fixed
@@ -12,7 +32,7 @@ All notable changes to Anchor are documented here.
 
 ### Added
 
-- Syntax-tree detection now also resolves deserializers through aliases (`SEC-008`, detector `AST-SEC-008-DESER`: `pickle`, `marshal`, `dill`, `joblib`, `yaml.load` without a safe loader), `subprocess` calls taking `**options`, `from module import *`, and `os.exec*`, `os.spawn*`, `pty.spawn` with a shell or a non-constant program.
+- Syntax-tree detection now also resolves deserializers through aliases (`SEC-008`, detector `AST-SEC-008-DESER`; renamed in 6.2.2: `pickle`, `marshal`, `dill`, `joblib`, `yaml.load` without a safe loader), `subprocess` calls taking `**options`, `from module import *`, and `os.exec*`, `os.spawn*`, `pty.spawn` with a shell or a non-constant program.
 - `tool_policy` on methods no longer needs a rule for `self` or `cls`.
 
 ## [6.2.0] - 2026-12-14

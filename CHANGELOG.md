@@ -2,6 +2,25 @@
 
 All notable changes to Anchor are documented here.
 
+## [6.2.3] - 2026-12-19
+
+### Fixed
+
+- **6.2.2 code changes were missing** — the release notes and changelog for 6.2.2 described fixes for duplicate reporting, deserialization rule ID consolidation, and false-positive elimination, but the code commit containing those fixes was never merged to `main`. The 6.2.2 wheel is behaviorally identical to 6.2.1; those fixes now ship in 6.2.3.
+- **Duplicate reports** — one defect is no longer reported twice. The pattern layer (for example `TEXT-SEC-023`) and the syntax-tree layer matched the same line under different IDs. A same-defect mapping (`SEC-023 ↔ SEC-008`) deduplicates findings on the same line.
+- **Deserialization rule ID** — syntax-tree findings for `pickle`, `marshal`, `dill`, `joblib` and `yaml.load` now use the pattern rule `SEC-023` and detector `AST-SEC-023-DESER` (6.2.1 reported `SEC-008` / `AST-SEC-008-DESER`). `# anchor: ignore SEC-023` now works for aliased calls too. `SEC-008` remains the rule for untrusted-input (taint) findings.
+
+### Changed
+
+- **Fewer false positives**, with no finding removed from the test corpus other than the cases below:
+  - `pickle.loads(pickle.dumps(x))` and the `marshal`, `dill` and `cloudpickle` equivalents: bytes produced by the same call are not received data.
+  - `yaml.load` with a safe loader given positionally, imported under an alias, or a class in the same file whose bases are all safe loaders.
+  - `subprocess.Popen([program, *args], **options)`: an argument list with `**options` is no longer reported on the splat alone.
+
+### Documentation
+
+- The 6.2.2 release notes and changelog made claims the published wheel did not meet. Those changes now ship in 6.2.3.
+
 ## [6.2.2] - 2026-12-18
 
 ### Fixed

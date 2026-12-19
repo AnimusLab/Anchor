@@ -30,10 +30,10 @@ def found(tmp_path, code):
 
 
 @pytest.mark.parametrize("code,rule", [
-    ("import pickle as p\ndef f(b): return p.loads(b)\n", "SEC-008"),
-    ("from pickle import loads\ndef f(b): return loads(b)\n", "SEC-008"),
-    ("import yaml\ndef f(b): return yaml.load(b)\n", "SEC-008"),
-    ("import yaml as y\ndef f(b): return y.load(b, Loader=y.Loader)\n", "SEC-008"),
+    ("import pickle as p\ndef f(b): return p.loads(b)\n", "SEC-023"),
+    ("from pickle import loads\ndef f(b): return loads(b)\n", "SEC-023"),
+    ("import yaml\ndef f(b): return yaml.load(b)\n", "SEC-023"),
+    ("import yaml as y\ndef f(b): return y.load(b, Loader=y.Loader)\n", "SEC-023"),
     ("import subprocess\ndef f(c, **opts): subprocess.run(c, **opts)\n", "SEC-007"),
     ("from subprocess import *\ndef f(c): run(c, shell=True)\n", "SEC-007"),
     ("from os import *\ndef f(c): system(c)\n", "SEC-007"),
@@ -66,7 +66,7 @@ def test_emitted_detector_ids_are_the_declared_ones(tmp_path):
     report = check(tmp_path, "from os import system as s\nimport pickle as p\ndef f(c): s(c); p.loads(c)\n")
     declared = {r["detector_id"] for r in report["scan_coverage"]["detectors_executed"]["python_semantic"]}
     emitted = {i.strip() for v in report["violations"] for i in v["detector_ids"].split(",")}
-    assert {"AST-SEC-007-SHELL", "AST-SEC-008-DESER"} <= emitted
+    assert {"AST-SEC-007-SHELL", "AST-SEC-023-DESER"} <= emitted
     assert emitted <= declared | {i for i in emitted if not i.startswith("AST")}
 
 

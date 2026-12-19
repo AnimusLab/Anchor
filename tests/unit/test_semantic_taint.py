@@ -261,7 +261,7 @@ def test_coverage_reports_semantic_layer(tmp_path):
     data = json.loads(result.output[result.output.index("{"):])
     semantic = data["scan_coverage"]["detectors_executed"]["python_semantic"]
     assert {row["detector_id"] for row in semantic} == (
-        {rule.detector_id for rule in RULES} | {"AST-SEC-007-SHELL", "AST-SEC-008-DESER", "AST-SEC-010-PYEXEC"})
+        {rule.detector_id for rule in RULES} | {"AST-SEC-007-SHELL", "AST-SEC-023-DESER", "AST-SEC-010-PYEXEC"})
     assert data["scan_coverage"]["files_scanned"]["python_semantic"] == 1
 
 

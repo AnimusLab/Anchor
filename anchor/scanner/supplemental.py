@@ -65,6 +65,8 @@ RULES: Tuple[SupplementalRule, ...] = (
         "SEC-023", "Unsafe Deserialization (pickle/marshal/yaml.load/torch.load)", "error", "OWASP-LLM05",
         re.compile(
             r"\b(?:pickle|cPickle|_pickle|dill|marshal|shelve)\.loads?\s*\("
+            # Bytes just produced by the same serialiser were not received from anywhere.
+            r"(?!\s*(?:pickle|cPickle|_pickle|dill|cloudpickle|marshal)\.dumps\s*\()"
             r"|\byaml\.load\s*\((?![^)\n]*(?:SafeLoader|CSafeLoader))"
             r"|\btorch\.load\s*\((?![^)\n]*weights_only\s*=\s*True)"
         ),

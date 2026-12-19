@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import click
 from anchor.core.redact import redact
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from anchor_core_rs import AnchorEngine
@@ -322,6 +322,13 @@ _TAINT_SUPERSEDES: Dict[str, frozenset] = {
     "SEM-SEC-010-TAINT": frozenset({"TEXT-SEC-023"}),
 }
 
+# Canonical rule IDs that represent the same defect (e.g., syntax-tree and taint
+# detectors for deserialization both map to SEC-023/SEC-008).
+_SAME_DEFECT: Dict[str, str] = {
+    "SEC-023": "SEC-008",
+    "SEC-008": "SEC-023",
+}
+
 
 def _merge_semantic_findings(existing: List[Dict[str, Any]], additions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Add taint findings unless an equivalent detector already reported that line.
@@ -332,21 +339,34 @@ def _merge_semantic_findings(existing: List[Dict[str, Any]], additions: List[Dic
     dropped. Native detectors keep their report identity for compatibility.
     """
     merged = list(existing)
-    seen = {
-        (v.get("file"), int(v.get("line", 0) or 0), str(v.get("canonical_rule_ids", "")))
-        for v in merged
-        if v.get("canonical_rule_ids")
-    }
+
+    def rule_ids(v: Dict[str, Any]) -> List[str]:
+        # Pattern (text) findings carry no canonical id; their aggregated id is the rule.
+        canonical = str(v.get("canonical_rule_ids", "") or "")
+        return [canonical] if canonical else [r.strip() for r in str(v.get("aggregated_rule_ids", "")).split(",") if r.strip()]
+
+    def keys(v: Dict[str, Any]) -> List[Tuple[Any, int, str]]:
+        return [(v.get("file"), int(v.get("line", 0) or 0), r) for r in _all_rule_ids(v)]
+
+    def _all_rule_ids(v: Dict[str, Any]) -> List[str]:
+        """Get all rule IDs for a violation, including same-defect aliases."""
+        ids = rule_ids(v)
+        # Add same-defect aliases
+        for rid in list(ids):
+            same = _SAME_DEFECT.get(rid)
+            if same:
+                ids.append(same)
+        return ids
+
+    def keys(v: Dict[str, Any]) -> List[Tuple[Any, int, str]]:
+        return [(v.get("file"), int(v.get("line", 0) or 0), r) for r in _all_rule_ids(v)]
+
+    seen = {key for v in merged for key in keys(v)}
     superseded: Set[Tuple[Any, int, str]] = set()
     for violation in additions:
-        key = (
-            violation.get("file"),
-            int(violation.get("line", 0) or 0),
-            str(violation.get("canonical_rule_ids", "")),
-        )
-        if key in seen:
+        if any(key in seen for key in keys(violation)):
             continue
-        seen.add(key)
+        seen.update(keys(violation))
         merged.append(violation)
         for pattern_id in _TAINT_SUPERSEDES.get(str(violation.get("detector_ids", "")), ()):
             superseded.add((violation.get("file"), int(violation.get("line", 0) or 0), pattern_id))

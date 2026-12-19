@@ -736,8 +736,13 @@ def _files(root: str) -> Iterator[str]:
 
 
 _SINK_NAMES = {"SEC-007": ("AST-SEC-007-SHELL", "Shell Invocation (syntax-tree match)"),
-               "SEC-008": ("AST-SEC-008-DESER", "Unsafe Deserialization (syntax-tree match)"),
+               "SEC-023": ("AST-SEC-023-DESER", "Unsafe Deserialization (syntax-tree match)"),
                "SEC-010": ("AST-SEC-010-PYEXEC", "Dynamic Code Execution (syntax-tree match)")}
+
+
+# SEC-023 is the pattern rule for deserialization; a taint finding (SEC-008) on the same line is the same defect.
+_SINK_STATUTES = {"SEC-023": "OWASP-LLM05"}
+_SAME_DEFECT = {"SEC-023": "SEC-008"}
 
 
 def _sink_finding(path: str, lines: List[str], line: int, rule_id: str, sink: str) -> dict:
@@ -745,7 +750,7 @@ def _sink_finding(path: str, lines: List[str], line: int, rule_id: str, sink: st
     return {
         "file": path, "line": line, "line_content": lines[line - 1].strip()[:200], "name": name,
         "aggregated_rule_ids": rule_id, "detector_ids": detector_id, "canonical_rule_ids": rule_id,
-        "statutory_references": _BY_DETECTOR[f"SEM-{rule_id}-TAINT"].statute,
+        "statutory_references": _SINK_STATUTES.get(rule_id) or _BY_DETECTOR[f"SEM-{rule_id}-TAINT"].statute,
         "severity": "blocker", "semantic_detail": f"{sink} receives a non-constant argument",
     }
 
@@ -797,7 +802,7 @@ def scan_semantic(
             # Legacy mode: a pragma also covers the line after it, as in the native engine.
             if legacy and any(PRAGMA_RE.search(text) for text in lines[max(line - 2, 0):line]):
                 continue
-            if (line, rule_id) not in seen:
+            if (line, rule_id) not in seen and (line, _SAME_DEFECT.get(rule_id)) not in seen:
                 seen.add((line, rule_id))
                 findings.append(_sink_finding(path, lines, line, rule_id, sink))
 

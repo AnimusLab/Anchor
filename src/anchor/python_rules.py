@@ -48,4 +48,36 @@ def shell_execution(tree: ast.AST, path: str) -> list[Finding]:
     return found
 
 
-RULES = [shell_execution]
+UNSAFE_PICKLE = {"pickle.load", "pickle.loads", "pickle.Unpickler", "_pickle.load", "_pickle.loads"}
+UNSAFE_YAML = {"yaml.unsafe_load", "yaml.unsafe_load_all", "yaml.full_load", "yaml.full_load_all"}
+SAFE_LOADERS = {"yaml.SafeLoader", "yaml.CSafeLoader", "yaml.BaseLoader", "yaml.CBaseLoader"}
+
+
+def is_round_trip(call: ast.Call, names: dict[str, str]) -> bool:
+    """pickle.loads(pickle.dumps(x)) only reads bytes this process just made."""
+    if full_name(call.func, names) not in {"pickle.loads", "_pickle.loads"} or not call.args:
+        return False
+    inner = call.args[0]
+    return isinstance(inner, ast.Call) and full_name(inner.func, names) in {"pickle.dumps", "_pickle.dumps"}
+
+
+def unsafe_deserialization(tree: ast.AST, path: str) -> list[Finding]:
+    names = import_names(tree)
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = full_name(node.func, names)
+        unsafe = name in UNSAFE_YAML or (name in UNSAFE_PICKLE and not is_round_trip(node, names))
+        if name in {"yaml.load", "yaml.load_all"}:
+            loader = node.args[1] if len(node.args) > 1 else next(
+                (k.value for k in node.keywords if k.arg == "Loader"), None
+            )
+            # A missing or unrecognised loader is treated as unsafe.
+            unsafe = loader is None or full_name(loader, names) not in SAFE_LOADERS
+        if unsafe:
+            found.append(Finding(path, node.lineno, "SEC-008", f"{name} can build unsafe objects"))
+    return found
+
+
+RULES = [shell_execution, unsafe_deserialization]

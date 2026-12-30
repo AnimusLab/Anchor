@@ -192,12 +192,12 @@ rules:
 
   - id: "SEC-008"
     name: "Insecure Deserialization"
+    detector: "unsafe_deserialization"
     source: "FINOS"
     original_id: "Ri-015"
     category: "security"
     description: >
-      Untrusted model input or AI-adjacent components processing
-      serialized data without adequate validation.
+      Code deserializes data in a way that can build arbitrary objects.
     severity: "error"
     min_severity: "warning"
     min_mitigations: 1

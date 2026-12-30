@@ -36,3 +36,9 @@ def test_broken_file_is_not_clean(tmp_path):
 
 def test_empty_folder_is_not_clean(tmp_path):
     assert main(["check", str(tmp_path)]) == 2
+
+@pytest.mark.xfail(strict=True, reason="known limit: redefined imports are not tracked")
+def test_redefined_import_is_ignored(tmp_path):
+    code = "from subprocess import run\ndef run(c, shell): pass\nrun(1, shell=True)"
+    (tmp_path / "a.py").write_text(code)
+    assert scan(tmp_path)[0] == []

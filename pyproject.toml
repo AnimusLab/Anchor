@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "anchor-audit"
 version = "7.0.0a1"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["PyYAML>=6"]
 
 [project.scripts]
 anchor = "anchor.cli:main"

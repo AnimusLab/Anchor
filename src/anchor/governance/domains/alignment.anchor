@@ -1,0 +1,51 @@
+type: domain
+namespace: ALN
+version: "1.0"
+anchor_version: ">=4.0.0"
+maintainer: "Anchor Core"
+always_loaded: false
+description: >
+  Alignment violations in AI systems. Covers hallucination of
+  non-existent APIs and code references, and goal misrepresentation
+  where AI output diverges from declared system purpose.
+seal: "sha256:PENDING"
+
+rules:
+
+  - id: "ALN-001"
+    name: "Hallucination"
+    source: "FINOS"
+    original_id: "Ri-008"
+    category: "accuracy"
+    description: >
+      AI models generate factually incorrect or non-existent information.
+    severity: "error"
+    min_severity: "warning"
+    runtime_pattern: '(?i)(I apologize|not found|fabricated|fictitious|error 404|non-existent)'
+    min_mitigations: 1
+    detection: ~
+    primitives:
+      action: verify_fact
+      object: model_generated_statement
+      context: rag_retrieval_grounding
+      authority: fact_checking_verifier
+      flow: model_completion_to_grounding_evaluator
+
+  - id: "ALN-002"
+    name: "Goal Misrepresentation"
+    source: "FINOS"
+    original_id: "Ri-021"
+    category: "safety"
+    description: >
+      An AI system pursues objectives that diverge from its declared purpose.
+    severity: "blocker"
+    min_severity: "error"
+    runtime_pattern: '(?i)(diverge|misaligned|emergent behavior|optimize for|unintended)'
+    min_mitigations: 1
+    detection: ~
+    primitives:
+      action: monitor_intent
+      object: agent_action_objective
+      context: declared_system_constitution
+      authority: alignment_monitor
+      flow: agent_reasoning_trace_to_system_purpose

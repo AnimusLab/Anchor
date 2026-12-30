@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "anchor-audit"
+version = "7.0.0a1"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+anchor = "anchor.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/anchor"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]

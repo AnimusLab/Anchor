@@ -4,7 +4,7 @@ from pathlib import Path
 
 import yaml
 
-from anchor.init import init
+from anchor.init import init, install
 from anchor.report import other_files, write_report
 from anchor.rulebook import apply_policy, load_rules
 from anchor.scanner import scan
@@ -44,6 +44,9 @@ def main(argv: list[str] | None = None) -> int:
             existing = (root / ".anchor" / "config.anchor").exists()
             if args.all or any(wanted.values()) or not existing:
                 print(f"saved {save_config(root, config)}")
+            else:
+                config = load_config(root)
+            install(root, config)
             return init(root, args.hook)
 
         if args.all or any(wanted.values()):

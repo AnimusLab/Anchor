@@ -28,7 +28,7 @@ def load_rules(root: Path = GOVERNANCE) -> dict[str, dict]:
             detector = rule.get("detector")
             if detector and detector not in DETECTORS:
                 raise ValueError(f"{rule_id}: no detector named {detector}")
-            rules[rule_id] = rule
+            rules[rule_id] = {**rule, "domain": path.stem}
     return rules
 
 
@@ -46,7 +46,7 @@ def broken_mappings(rules: dict[str, dict], root: Path = GOVERNANCE) -> list[str
 def apply_policy(rules: dict[str, dict], policy: Path) -> dict[str, dict]:
     """A policy may change severity, but never below a rule's min_severity."""
     result = {rule_id: dict(rule) for rule_id, rule in rules.items()}
-    for rule_id, setting in read(policy).get("rules", {}).items():
+    for rule_id, setting in (read(policy).get("rules") or {}).items():
         if rule_id not in result:
             raise ValueError(f"policy: unknown rule {rule_id}")
         severity = setting if isinstance(setting, str) else setting.get("severity")

@@ -22,3 +22,9 @@ def test_project_policy_is_used(tmp_path, capsys):
 def test_missing_named_policy_is_an_error(tmp_path):
     (tmp_path / "a.py").write_text(SHELL)
     assert main(["check", str(tmp_path), "--policy", str(tmp_path / "no.anchor")]) == 2
+
+def test_missing_path_says_so(tmp_path, capsys):
+    assert main(["check", str(tmp_path / "nowhere")]) == 2
+    captured = capsys.readouterr()
+    assert "does not exist" in captured.err
+    assert "0 findings" not in captured.out
